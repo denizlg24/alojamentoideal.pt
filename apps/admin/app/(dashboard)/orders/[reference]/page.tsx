@@ -80,9 +80,24 @@ function itemTypeLabel(type: string): string {
 	return type;
 }
 
-/** Tax split for an item: VAT is inside the total, municipal tax on top. */
-function itemTaxSummary(pricing: NonNullable<OrderDetailItem["pricing"]>) {
-	return `VAT ${formatMoneyMinor(pricing.vatMinor, pricing.currency)} · Municipal tax ${formatMoneyMinor(pricing.taxMinor, pricing.currency)}`;
+/**
+ * Tax split for an item: VAT is inside the total, municipal tax on top. Zero
+ * parts are left out (activities carry no VAT rule, so "VAT €0.00" would read
+ * as zero-rated); null when there is nothing to show.
+ */
+function itemTaxSummary(
+	pricing: NonNullable<OrderDetailItem["pricing"]>,
+): string | null {
+	const parts: string[] = [];
+	if (pricing.vatMinor !== 0) {
+		parts.push(`VAT ${formatMoneyMinor(pricing.vatMinor, pricing.currency)}`);
+	}
+	if (pricing.taxMinor !== 0) {
+		parts.push(
+			`Municipal tax ${formatMoneyMinor(pricing.taxMinor, pricing.currency)}`,
+		);
+	}
+	return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 function pluralize(count: number, singular: string, plural: string): string {
@@ -431,9 +446,11 @@ export default async function OrderDetailPage({
 													item.pricing.totalMinor,
 													item.pricing.currency,
 												)}
-												<span className="block text-muted-foreground text-xs">
-													{itemTaxSummary(item.pricing)}
-												</span>
+												{itemTaxSummary(item.pricing) ? (
+													<span className="block text-muted-foreground text-xs">
+														{itemTaxSummary(item.pricing)}
+													</span>
+												) : null}
 											</span>
 										) : null}
 									</div>
