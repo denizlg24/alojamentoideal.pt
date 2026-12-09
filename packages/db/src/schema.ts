@@ -1967,8 +1967,8 @@ export const orderItemCharge = pgTable(
 		),
 		// gross/net/unit_net are intentionally signed: discount charge rows store
 		// negative amounts (see buildDiscountChargeRow). Tax may only be negative
-		// on a negative row: a discount or a negative fee on a stay carries
-		// negative VAT carved out of its negative gross.
+		// on a negative row: a discount on a stay (a coupon, or a negative
+		// provider line) carries negative VAT carved out of its negative gross.
 		check(
 			"order_item_charges_tax_minor_sign_check",
 			sql`${table.taxMinor} >= 0 or ${table.grossMinor} < 0`,

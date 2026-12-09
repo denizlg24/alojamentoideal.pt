@@ -330,6 +330,13 @@ export function allocateDiscountByBase(
 	return allocations;
 }
 
+/**
+ * Charge kind for a provider fee line. A negative non-tax line (a credit or a
+ * provider discount under another `fee_type`) is stored as a discount: only
+ * discount rows may be negative (order_item_charges_signed_amounts_check), and
+ * like a discount it carries negative VAT. Its raw subtype stays in the
+ * payload.
+ */
 function chargeKind(line: AccommodationQuoteFeeSnapshot): string {
 	if (line.isBasePrice) {
 		return "accommodation";
@@ -337,7 +344,7 @@ function chargeKind(line: AccommodationQuoteFeeSnapshot): string {
 	if (line.type === "tax") {
 		return "tax";
 	}
-	if (line.type === "discount") {
+	if (line.type === "discount" || line.totalMinor < 0) {
 		return "discount";
 	}
 	return "fee";

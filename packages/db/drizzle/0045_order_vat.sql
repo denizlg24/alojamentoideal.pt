@@ -6,8 +6,9 @@ ALTER TABLE "order_items" ADD CONSTRAINT "order_items_vat_minor_nonneg" CHECK ("
 ALTER TABLE "order_item_charges" ADD CONSTRAINT "order_item_charges_tax_minor_sign_check" CHECK ("order_item_charges"."tax_minor" >= 0 or "order_item_charges"."gross_minor" < 0);--> statement-breakpoint
 -- Backfill IVA on existing stay charges that were stored without VAT, using
 -- the same rule as packages/core/src/commerce/vat.ts:
--- * lodging, its fees, its discounts and negative fees are VAT-inclusive at the
---   6% reduced rate; negative rows carry negative VAT;
+-- * lodging, its fees and its discounts are VAT-inclusive at the 6% reduced
+--   rate; negative (discount) rows carry negative VAT, which the tax sign
+--   check above allows on any negative row;
 -- * the net is the one that rebuilds the gross exactly as round(net * 1.06)
 --   (inclusiveNetMinor), falling back to round(gross / 1.06);
 -- * the municipal tourist tax ('tax' rows and 'fee' rows whose subtype is a

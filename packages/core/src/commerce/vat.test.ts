@@ -253,7 +253,7 @@ describe("invoice lines add up to what the guest paid", () => {
 });
 
 describe("negative and tourist-tax fee lines", () => {
-	test("a negative fee carries negative VAT, like a discount", () => {
+	test("a negative fee is stored as a discount with negative VAT", () => {
 		const input = source();
 		input.quote.feeLines = [
 			stayLine(),
@@ -268,14 +268,17 @@ describe("negative and tourist-tax fee lines", () => {
 
 		expect(rows.charges[1]).toMatchObject({
 			grossMinor: -1000,
-			kind: "fee",
+			kind: "discount",
 			netMinor: -943,
+			rawPayload: { feeSubtype: "credit" },
 			taxMinor: -57,
 			taxRateBasisPoints: 600,
 		});
-		// Allowed by order_item_charges_tax_minor_sign_check: tax may only be
-		// negative on a negative row.
+		// Mirrors the DB checks: only discount rows are negative
+		// (signed_amounts_check), and tax is only negative on a negative row
+		// (tax_minor_sign_check).
 		for (const charge of rows.charges) {
+			expect(charge.grossMinor >= 0 || charge.kind === "discount").toBe(true);
 			expect(charge.taxMinor >= 0 || charge.grossMinor < 0).toBe(true);
 		}
 		expect(rows.item.vatMinor).toBe(2547 - 57);
