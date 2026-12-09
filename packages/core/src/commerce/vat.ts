@@ -13,13 +13,19 @@
  *   the same rate.
  * - The municipal tourist tax (Taxa Municipal Turística) is a municipal levy
  *   outside the scope of IVA: no VAT is added or carved out of it.
- * - A provider line that is VAT itself (`vat`/`iva` fee subtype) is tax, not
- *   a taxable fee: no VAT is carved out of it.
+ * - A provider line that is VAT itself (`vat`/`iva` fee subtype, or a Hostify
+ *   `tax` line named VAT/IVA, see `isVatCharge`) is tax, not a taxable fee:
+ *   no VAT is carved out of it, and its whole amount counts as VAT.
  * - Activities are priced by the tour provider; no VAT rule is applied to them
  *   here (their charges keep whatever tax the provider quote carries).
  */
 
-import { isMunicipalTaxFeeSubtype, isVatFeeSubtype } from "./fee-subtypes";
+import {
+	feeSubtypeFromRawPayload,
+	isMunicipalTaxFeeSubtype,
+	isVatCharge,
+	isVatFeeSubtype,
+} from "./fee-subtypes";
 
 /** Reduced IVA rate for lodging on mainland Portugal, in basis points. */
 export const ACCOMMODATION_VAT_RATE_BASIS_POINTS = 600;
@@ -144,17 +150,30 @@ export function compareProviderVat(
 }
 
 interface VatChargeLike {
+	feeSubtype?: string | null;
+	grossMinor: number;
 	kind: string;
+	name: string;
+	rawPayload?: Record<string, unknown> | null;
 	taxMinor: number;
 }
 
 /**
- * Total VAT across an item's charge rows. Municipal tax rows (`kind === "tax"`)
- * hold the tourist tax in `taxMinor`, not VAT, so they are excluded.
+ * Total VAT across an item's charge rows. A row that is VAT itself (see
+ * `isVatCharge`) counts with its whole gross, so the order's VAT figure
+ * matches the IVA line on the invoice. Other municipal tax rows
+ * (`kind === "tax"`) hold the tourist tax in `taxMinor`, not VAT, so they are
+ * excluded.
  */
 export function sumChargeVatMinor(charges: readonly VatChargeLike[]): number {
-	return charges.reduce(
-		(sum, charge) => (charge.kind === "tax" ? sum : sum + charge.taxMinor),
-		0,
-	);
+	return charges.reduce((sum, charge) => {
+		const feeSubtype =
+			charge.feeSubtype !== undefined
+				? charge.feeSubtype
+				: feeSubtypeFromRawPayload(charge.rawPayload);
+		if (isVatCharge({ feeSubtype, kind: charge.kind, name: charge.name })) {
+			return sum + charge.grossMinor;
+		}
+		return charge.kind === "tax" ? sum : sum + charge.taxMinor;
+	}, 0);
 }

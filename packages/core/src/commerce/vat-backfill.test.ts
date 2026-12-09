@@ -88,6 +88,7 @@ beforeAll(async () => {
 			('o_provider', 'EUR', 'AI-TEST-PROV', 45500, 45500),
 			('o_invoiced', 'EUR', 'AI-TEST-INV', 10000, 10000),
 			('o_activity', 'EUR', 'AI-TEST-ACT', 5000, 5000),
+			('o_vat', 'EUR', 'AI-TEST-VAT', 45000, 48900),
 			('o_sweep', 'EUR', 'AI-TEST-SWEEP', 0, 0);
 
 		insert into order_items (id, order_id, catalog_snapshot, currency, position,
@@ -97,6 +98,7 @@ beforeAll(async () => {
 			('i_provider', 'o_provider', '{}', 'EUR', 1, 45500, 'Stay', 45500, 'accommodation'),
 			('i_invoiced', 'o_invoiced', '{}', 'EUR', 1, 10000, 'Stay', 10000, 'accommodation'),
 			('i_activity', 'o_activity', '{}', 'EUR', 1, 5000, 'Tour', 5000, 'activity'),
+			('i_vat', 'o_vat', '{}', 'EUR', 1, 45000, 'Stay', 48900, 'accommodation'),
 			('i_sweep', 'o_sweep', '{}', 'EUR', 1, 0, 'Sweep', 0, 'accommodation');
 
 		insert into order_item_charges (id, order_item_id, position, kind, name,
@@ -112,7 +114,11 @@ beforeAll(async () => {
 			('c_prov_cleaning', 'i_provider', 2, 'fee', 'Cleaning fee', 5000, 5000, 5000, 1, 0, '{"feeSubtype":"cleaning"}'),
 			('c_prov_promo', 'i_provider', 3, 'discount', 'Promotion SAVE10', -4500, -4500, -4500, 1, 0, null),
 			('c_inv_stay', 'i_invoiced', 1, 'accommodation', 'Accommodation', 10000, 10000, 10000, 1, 0, null),
-			('c_activity', 'i_activity', 1, 'activity', 'Tour', 5000, 5000, 5000, 1, 0, null);
+			('c_activity', 'i_activity', 1, 'activity', 'Tour', 5000, 5000, 5000, 1, 0, null),
+			('c_vat_stay', 'i_vat', 1, 'accommodation', 'Accommodation', 45000, 45000, 45000, 1, 0, '{"feeSubtype":"accommodation"}'),
+			('c_vat_fee', 'i_vat', 2, 'fee', 'VAT', 1200, 1200, 1200, 1, 0, '{"feeSubtype":"vat"}'),
+			('c_vat_tax', 'i_vat', 3, 'tax', 'IVA 6%', 2700, 0, 0, 1, 2700, '{"feeSubtype":"tax"}'),
+			('c_vat_city_tax', 'i_vat', 4, 'tax', 'City Tax', 800, 0, 0, 1, 800, '{"feeSubtype":"tax"}');
 
 		insert into order_item_charges (id, order_item_id, position, kind, name,
 			gross_minor, net_minor, unit_net_minor, quantity, tax_minor)
@@ -152,6 +158,18 @@ describe("migration 0045 VAT backfill", () => {
 		// 25.47 stay + 2.83 cleaning - 0.57 credit - 2.55 promotion
 		expect(await vatOf("order_items", "i_stay")).toBe(2547 + 283 - 57 - 255);
 		expect(await vatOf("orders", "o_stay")).toBe(2518);
+	});
+
+	test("counts provider VAT rows whole into item VAT", async () => {
+		// The VAT rows themselves are not re-taxed.
+		expect(await charge("c_vat_fee")).toMatchObject({
+			tax_minor: "0",
+			tax_rate_basis_points: null,
+		});
+		expect(await charge("c_vat_tax")).toMatchObject({ tax_minor: "2700" });
+		// 25.47 stay + 12.00 VAT fee row + 27.00 VAT tax row; City Tax excluded.
+		expect(await vatOf("order_items", "i_vat")).toBe(2547 + 1200 + 2700);
+		expect(await vatOf("orders", "o_vat")).toBe(2547 + 1200 + 2700);
 	});
 
 	test("keeps a provider tax and gives its discount no statutory VAT", async () => {

@@ -324,6 +324,74 @@ describe("negative and tourist-tax fee lines", () => {
 	});
 });
 
+describe("provider VAT rows", () => {
+	test("a Hostify tax line named IVA counts as VAT, not municipal tax", () => {
+		const input = source();
+		input.quote.feeLines = [
+			stayLine(),
+			cityTaxLine(),
+			{ ...cityTaxLine(), name: "IVA 6%", totalMinor: 2700 },
+		];
+		const rows = buildDraftOrderRows(input, contact());
+		const vatRow = rows.charges[2];
+		if (!vatRow) {
+			throw new Error("expected a VAT row");
+		}
+
+		expect(vatRow).toMatchObject({ kind: "tax", taxMinor: 2700 });
+		// Stay VAT carved out (25.47) plus the provider VAT line (27.00).
+		expect(rows.item.vatMinor).toBe(2547 + 2700);
+		expect(buildInvoiceLine({ ...vatRow, feeSubtype: "tax" })).toMatchObject({
+			price: "27.00",
+			productId: "IVA",
+			reasonCode: "M99",
+			type: "I",
+			vat: 0,
+		});
+		const [, cityTax] = rows.charges;
+		if (!cityTax) {
+			throw new Error("expected a city tax row");
+		}
+		expect(buildInvoiceLine({ ...cityTax, feeSubtype: "tax" })).toMatchObject({
+			productId: "TMT",
+			type: "I",
+		});
+	});
+
+	test("a fee row with a VAT subtype counts its whole amount as VAT", () => {
+		const input = source();
+		input.quote.feeLines = [
+			stayLine(),
+			{ ...cleaningLine(), name: "VAT", totalMinor: 1200, type: "vat" },
+		];
+		const rows = buildDraftOrderRows(input, contact());
+
+		expect(rows.charges[1]).toMatchObject({
+			kind: "fee",
+			taxMinor: 0,
+			taxRateBasisPoints: null,
+		});
+		expect(rows.item.vatMinor).toBe(2547 + 1200);
+	});
+
+	test("sums VAT rows from their raw payload subtype or explicit subtype", () => {
+		const base = { grossMinor: 1000, kind: "fee", name: "Extra", taxMinor: 57 };
+		expect(
+			sumChargeVatMinor([
+				base,
+				{
+					...base,
+					name: "Fee",
+					rawPayload: { feeSubtype: "iva" },
+					taxMinor: 0,
+				},
+				{ ...base, feeSubtype: "VAT", taxMinor: 0 },
+				{ ...base, kind: "tax", name: "City Tax", taxMinor: 800 },
+			]),
+		).toBe(57 + 1000 + 1000);
+	});
+});
+
 describe("provider-supplied inclusive tax", () => {
 	test("records whether it agrees with the statutory figure", () => {
 		expect(compareProviderVat(45_000, 2547, 600)).toEqual({

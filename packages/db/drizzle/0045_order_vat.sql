@@ -13,7 +13,8 @@ ALTER TABLE "order_item_charges" ADD CONSTRAINT "order_item_charges_tax_minor_si
 --   (inclusiveNetMinor), falling back to round(gross / 1.06);
 -- * the municipal tourist tax ('tax' rows and 'fee' rows whose subtype is a
 --   tourist tax, see fee-subtypes.ts) is outside VAT scope and left untouched;
--- * 'fee'/'discount' rows that are VAT itself (vat/iva subtype) carry no VAT of their own;
+-- * 'fee'/'discount' rows that are VAT itself (vat/iva subtype) carry no VAT
+--   of their own; their whole amount counts as item VAT (see below);
 -- * a discount only gets VAT when its stay rows have no provider-supplied
 --   inclusive tax (rate unknown);
 -- * rows with provider-supplied inclusive tax and items that already have a
@@ -78,11 +79,28 @@ SET
 	"tax_rate_basis_points" = 600
 FROM "vat_nets" AS n
 WHERE c."id" = n."id";--> statement-breakpoint
+-- Item VAT follows sumChargeVatMinor: a row that is VAT itself (vat/iva
+-- subtype, or a 'tax' row named VAT/IVA, see isVatCharge in fee-subtypes.ts)
+-- counts with its whole gross; other 'tax' rows are the municipal tax.
 UPDATE "order_items" AS i
 SET "vat_minor" = greatest(0, coalesce((
-	SELECT sum(c."tax_minor")
+	SELECT sum(
+		CASE
+			WHEN (
+				c."kind" IN ('fee', 'discount', 'tax')
+				AND lower(regexp_replace(trim(coalesce(c."raw_payload"->>'feeSubtype', c."raw_payload"->>'type', '')), '[\s-]+', '_', 'g'))
+					IN ('iva', 'value_added_tax', 'vat')
+			) OR (
+				c."kind" = 'tax'
+				AND c."name" ~* '\m(vat|iva|value[\s-]+added[\s-]+tax|imposto sobre o valor acrescentado)\M'
+				AND c."name" !~* '\m(city|municipal|tourist|touristic|turístic[ao]|turistic[ao])\M'
+			) THEN c."gross_minor"
+			WHEN c."kind" = 'tax' THEN 0
+			ELSE c."tax_minor"
+		END
+	)
 	FROM "order_item_charges" AS c
-	WHERE c."order_item_id" = i."id" AND c."kind" <> 'tax'
+	WHERE c."order_item_id" = i."id"
 ), 0))
 WHERE i."type" = 'accommodation';--> statement-breakpoint
 UPDATE "orders" AS o
