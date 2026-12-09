@@ -290,8 +290,13 @@ milestone and delete it here.
   endpoints shipped with M7, but issuance stays gated by
   `HOSTKIT_INVOICING_ENABLED`. Before enabling: verify the certified product
   ids (AL/TMT/CF/SAL/EXTRAS, plus IVA for a provider VAT row sent as a
-  regular `I` tax line) match the production Hostkit invoicing account,
-  confirm Hostkit accepts negative discount lines, and decide the issuance
+  regular `I` tax line) match the production Hostkit invoicing account
+  (Hostkit creates unknown ids on the fly, so a missing IVA product would go
+  unnoticed), have the accountant confirm that the IVA line's 0% VAT with
+  exemption reason M99 is acceptable in SAF-T, confirm on a real order
+  (e.g. AI-2026-F3255B81) that its VAT row is either a `vat`/`iva` fee
+  subtype or a Hostify `tax` line named VAT/IVA (the name rule in
+  `isVatCharge`), confirm Hostkit accepts negative discount lines, and decide the issuance
   moment (manual via the dashboard vs automatic post-confirmation). Guest data
   retention/purge rules still pending (`purge_after` is stored but nothing
   purges yet).
