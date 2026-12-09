@@ -477,10 +477,6 @@ export default async function OrderDetailPage({
 				{pricing ? (
 					<>
 						<DefinitionRow
-							label="Total"
-							value={formatMoneyMinor(pricing.totalMinor, pricing.currency)}
-						/>
-						<DefinitionRow
 							label="Paid"
 							value={formatMoneyMinor(
 								pricing.amountPaidMinor,
