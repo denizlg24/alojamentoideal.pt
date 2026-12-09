@@ -15,7 +15,9 @@
  *   outside the scope of IVA: no VAT is added or carved out of it.
  * - A provider line that is VAT itself (`vat`/`iva` fee subtype, or a Hostify
  *   `tax` line named VAT/IVA, see `isVatCharge`) is tax, not a taxable fee:
- *   no VAT is carved out of it, and its whole amount counts as VAT.
+ *   no VAT is carved out of it. It is the VAT of the stay's 6% rows, so it is
+ *   split over them (see `allocateProviderVatMinor`) rather than added on top
+ *   of the VAT already carved out of them.
  * - Activities are priced by the tour provider; no VAT rule is applied to them
  *   here (their charges keep whatever tax the provider quote carries).
  */
@@ -149,6 +151,64 @@ export function compareProviderVat(
 	};
 }
 
+/**
+ * Spreads the total of an item's provider VAT rows (see `isVatCharge`) over
+ * its VAT-bearing rows, in proportion to their gross. A row is eligible when
+ * `rateBasisPoints[i]` is positive and its gross is positive (discounts and
+ * exempt rows never carry provider VAT). Shares are whole minor units: each
+ * row gets the floor of its share and the leftover cents go to the rows with
+ * the largest remainders, so the shares always add up to the VAT rows' total.
+ *
+ * Hostify reports VAT either inside each line or, for some listings, as one
+ * extra line covering every 6% line of the stay (lodging and the fees billed
+ * with it). Hostkit applies the VAT itself per line, so the provider VAT row
+ * is never a line of its own: each 6% line absorbs its share and is priced at
+ * the net of (gross + share). The order's VAT figure uses the same split (see
+ * {@link sumChargeVatMinor}), so it equals the VAT on the invoice.
+ *
+ * `unplacedMinor` is the VAT rows' total when no row is eligible: there is no
+ * line to carry it, so the invoice would total less than what was charged.
+ */
+export function allocateProviderVatMinor(
+	grossMinors: readonly number[],
+	rateBasisPoints: readonly (number | null)[],
+	vatRowsMinor: number,
+): { sharesMinor: number[]; unplacedMinor: number } {
+	const sharesMinor = grossMinors.map(() => 0);
+	const eligible = grossMinors
+		.map((gross, index) => ({ gross, index }))
+		.filter(
+			({ gross, index }) => gross > 0 && (rateBasisPoints[index] ?? 0) > 0,
+		);
+	const base = eligible.reduce((sum, row) => sum + row.gross, 0);
+	if (vatRowsMinor === 0) {
+		return { sharesMinor, unplacedMinor: 0 };
+	}
+	if (base === 0) {
+		return { sharesMinor, unplacedMinor: vatRowsMinor };
+	}
+
+	const sign = vatRowsMinor < 0 ? -1 : 1;
+	const total = Math.abs(vatRowsMinor);
+	const remainders = eligible.map(({ gross, index }) => {
+		const exact = (total * gross) / base;
+		const floor = Math.floor(exact);
+		sharesMinor[index] = floor;
+		return { index, remainder: exact - floor };
+	});
+	let leftover = total - sharesMinor.reduce((sum, share) => sum + share, 0);
+	remainders.sort((a, b) => b.remainder - a.remainder || a.index - b.index);
+	for (const { index } of remainders) {
+		if (leftover <= 0) break;
+		sharesMinor[index] = (sharesMinor[index] ?? 0) + 1;
+		leftover -= 1;
+	}
+	return {
+		sharesMinor: sharesMinor.map((share) => (share === 0 ? 0 : sign * share)),
+		unplacedMinor: 0,
+	};
+}
+
 interface VatChargeLike {
 	feeSubtype?: string | null;
 	grossMinor: number;
@@ -156,24 +216,55 @@ interface VatChargeLike {
 	name: string;
 	rawPayload?: Record<string, unknown> | null;
 	taxMinor: number;
+	taxRateBasisPoints?: number | null;
 }
 
 /**
- * Total VAT across an item's charge rows. A row that is VAT itself (see
- * `isVatCharge`) counts with its whole gross, so the order's VAT figure
- * matches the IVA line on the invoice. Other municipal tax rows
- * (`kind === "tax"`) hold the tourist tax in `taxMinor`, not VAT, so they are
- * excluded.
+ * Total VAT across an item's charge rows, equal to the VAT Hostkit puts on
+ * the invoice for them. Municipal tax rows (`kind === "tax"`) hold the
+ * tourist tax in `taxMinor`, not VAT, so they are excluded.
+ *
+ * Without a provider VAT row (see `isVatCharge`) this is the VAT carved out of
+ * each row. With one, the stay's prices are net and the VAT row is their VAT:
+ * the row is split over the 6% rows ({@link allocateProviderVatMinor}) and
+ * each of those counts the VAT carved out of (gross + share), as the invoice
+ * line does, instead of adding the whole row on top of an already carved-out
+ * stay VAT. A VAT row with no 6% row to carry it counts as VAT in full.
  */
 export function sumChargeVatMinor(charges: readonly VatChargeLike[]): number {
-	return charges.reduce((sum, charge) => {
-		const feeSubtype =
-			charge.feeSubtype !== undefined
-				? charge.feeSubtype
-				: feeSubtypeFromRawPayload(charge.rawPayload);
-		if (isVatCharge({ feeSubtype, kind: charge.kind, name: charge.name })) {
-			return sum + charge.grossMinor;
+	const isVatRow = charges.map((charge) =>
+		isVatCharge({
+			feeSubtype:
+				charge.feeSubtype !== undefined
+					? charge.feeSubtype
+					: feeSubtypeFromRawPayload(charge.rawPayload),
+			kind: charge.kind,
+			name: charge.name,
+		}),
+	);
+	const vatRowsMinor = charges.reduce(
+		(sum, charge, index) => (isVatRow[index] ? sum + charge.grossMinor : sum),
+		0,
+	);
+	const rates = charges.map((charge, index) =>
+		isVatRow[index] || charge.kind === "tax"
+			? null
+			: (charge.taxRateBasisPoints ?? null),
+	);
+	const { sharesMinor, unplacedMinor } = allocateProviderVatMinor(
+		charges.map((charge) => charge.grossMinor),
+		rates,
+		vatRowsMinor,
+	);
+
+	return charges.reduce((sum, charge, index) => {
+		if (isVatRow[index] || charge.kind === "tax") {
+			return sum;
 		}
-		return charge.kind === "tax" ? sum : sum + charge.taxMinor;
-	}, 0);
+		const share = sharesMinor[index] ?? 0;
+		const rate = rates[index] ?? 0;
+		return share !== 0
+			? sum + inclusiveVatMinor(charge.grossMinor + share, rate)
+			: sum + charge.taxMinor;
+	}, unplacedMinor);
 }

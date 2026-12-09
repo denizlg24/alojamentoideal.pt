@@ -3,7 +3,7 @@ import {
 	isVatCharge,
 	normalizeFeeSubtype,
 } from "../commerce/fee-subtypes";
-import { inclusiveNetMinor } from "../commerce/vat";
+import { allocateProviderVatMinor, inclusiveNetMinor } from "../commerce/vat";
 import { countryAlpha3 } from "../compliance/country-codes";
 import type { HostkitAddInvoiceLineInput } from "../integrations/hostkit";
 
@@ -105,7 +105,7 @@ export function isVatChargeRow(charge: InvoiceChargeRow): boolean {
  * Certified product mapping for order charge rows, mirroring the legacy
  * Hostkit account catalogue: AL for the stay, TMT for tourist tax (an `I`
  * line), CF for cleaning, SAL for service-type fees, EXTRAS otherwise. VAT
- * rows have no product: they are folded into the stay line instead.
+ * rows have no product: they are folded into the 6% lines instead.
  */
 function chargeProduct(charge: InvoiceChargeRow): {
 	productId: string;
@@ -215,12 +215,14 @@ export function buildInvoiceLine(charge: InvoiceChargeRow): InvoiceLineDraft {
  * Invoice lines for an item's charge rows, reconciled to what the guest paid.
  *
  * A provider VAT (IVA) row (see {@link isVatChargeRow}) is never sent as a
- * line: Hostkit applies the 6% VAT itself on the stay (AL) line from its `vat`
- * rate, so a separate VAT line would put the VAT on the document twice. The
- * VAT row's amount is part of what the guest paid, so it is folded into the
- * stay line instead: that line is priced at the net of (stay gross + VAT row)
- * and Hostkit's own VAT on it covers the row. Without a stay line the VAT row
- * is simply dropped.
+ * line: Hostkit applies the 6% VAT itself on each line from its `vat` rate,
+ * so a separate VAT line would put the VAT on the document twice. The VAT
+ * row's amount is part of what the guest paid, so it is split over the 6%
+ * lines (stay, cleaning and other fees billed with the stay) in proportion to
+ * their gross (see `allocateProviderVatMinor`). Each of those lines is priced
+ * at the net of (gross + share), and Hostkit's own VAT on it covers the share.
+ * When no 6% line can carry the VAT row it is left out of the lines; see
+ * {@link unplacedVatRowsMinor}, which the automatic issuance path checks.
  *
  * Each line is priced at its net and Hostkit adds VAT back per line, so a
  * gross with no exact 6% net (see `inclusiveNetMinor`) would leave the
@@ -231,38 +233,61 @@ export function buildInvoiceLine(charge: InvoiceChargeRow): InvoiceLineDraft {
 export function buildChargeInvoiceLines(
 	charges: readonly InvoiceChargeRow[],
 ): InvoiceLineDraft[] {
-	const vatRows = charges.filter(isVatChargeRow);
-	const lineCharges = charges.filter((charge) => !isVatChargeRow(charge));
-	const vatRowsMinor = vatRows.reduce(
-		(sum, charge) => sum + charge.grossMinor,
-		0,
-	);
-	const lines = lineCharges.map(buildInvoiceLine);
-	const stayIndex = lineCharges.findIndex(
-		(charge) => charge.kind === "accommodation",
-	);
-	const stay = lineCharges[stayIndex];
-	const stayLine = lines[stayIndex];
-	let foldVat = false;
-	if (vatRowsMinor !== 0 && stay && stayLine) {
-		lines[stayIndex] = {
-			...stayLine,
-			price: minorToDecimalString(
-				inclusiveNetMinor(stay.grossMinor + vatRowsMinor, stayLine.vat * 100),
-			),
-		};
-		foldVat = true;
-	}
+	const { lineCharges, sharesMinor, unplacedMinor, vatRowsMinor } =
+		splitVatRows(charges);
+	const lines = lineCharges.map((charge, index) => {
+		const line = buildInvoiceLine(charge);
+		const share = sharesMinor[index] ?? 0;
+		return share === 0
+			? line
+			: {
+					...line,
+					price: minorToDecimalString(
+						inclusiveNetMinor(charge.grossMinor + share, line.vat * 100),
+					),
+				};
+	});
 
-	const grossTotalMinor = (foldVat ? charges : lineCharges).reduce(
-		(sum, charge) => sum + charge.grossMinor,
-		0,
-	);
+	const grossTotalMinor =
+		lineCharges.reduce((sum, charge) => sum + charge.grossMinor, 0) +
+		vatRowsMinor -
+		unplacedMinor;
 	return reconcileInvoiceLinesTotal(
 		lines,
 		grossTotalMinor,
 		CHARGE_LINE_ROUNDING_TOLERANCE_MINOR,
 	);
+}
+
+/**
+ * Amount of an item's provider VAT rows that no invoice line can carry (no 6%
+ * line to fold it into), so {@link buildChargeInvoiceLines} leaves it out and
+ * the document would total less than what the guest paid. Zero otherwise.
+ */
+export function unplacedVatRowsMinor(
+	charges: readonly InvoiceChargeRow[],
+): number {
+	return splitVatRows(charges).unplacedMinor;
+}
+
+function splitVatRows(charges: readonly InvoiceChargeRow[]): {
+	lineCharges: InvoiceChargeRow[];
+	sharesMinor: number[];
+	unplacedMinor: number;
+	vatRowsMinor: number;
+} {
+	const lineCharges = charges.filter((charge) => !isVatChargeRow(charge));
+	const vatRowsMinor = charges
+		.filter(isVatChargeRow)
+		.reduce((sum, charge) => sum + charge.grossMinor, 0);
+	const { sharesMinor, unplacedMinor } = allocateProviderVatMinor(
+		lineCharges.map((charge) => charge.grossMinor),
+		lineCharges.map((charge) =>
+			charge.kind === "tax" ? null : chargeVatPercent(charge) * 100,
+		),
+		vatRowsMinor,
+	);
+	return { lineCharges, sharesMinor, unplacedMinor, vatRowsMinor };
 }
 
 const CHARGE_LINE_ROUNDING_TOLERANCE_MINOR = 2;

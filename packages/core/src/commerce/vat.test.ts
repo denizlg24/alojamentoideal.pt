@@ -20,6 +20,7 @@ import type {
 } from "./types";
 import {
 	ACCOMMODATION_VAT_RATE_BASIS_POINTS,
+	allocateProviderVatMinor,
 	chargeVatRateBasisPoints,
 	compareProviderVat,
 	inclusiveNetMinor,
@@ -429,15 +430,16 @@ describe("provider VAT rows", () => {
 		}
 
 		expect(vatRow).toMatchObject({ kind: "tax", taxMinor: 2700 });
-		// Stay VAT carved out (25.47) plus the provider VAT line (27.00).
-		expect(rows.item.vatMinor).toBe(2547 + 2700);
+		// The stay price is net and the VAT line is its VAT: 27.00, the same VAT
+		// Hostkit puts on the invoice (AL 450.00 at 6%), not 25.47 + 27.00.
+		expect(rows.item.vatMinor).toBe(2700);
 		const lines = buildChargeInvoiceLines(
 			rows.charges.map((charge) => ({ ...charge, feeSubtype: "tax" })),
 		);
 		expect(lines.map((line) => line.productId)).toEqual(["AL", "TMT"]);
 	});
 
-	test("a fee row with a VAT subtype counts its whole amount as VAT", () => {
+	test("a fee row with a VAT subtype is the stay's VAT, not extra VAT", () => {
 		const input = source();
 		input.quote.feeLines = [
 			stayLine(),
@@ -450,7 +452,46 @@ describe("provider VAT rows", () => {
 			taxMinor: 0,
 			taxRateBasisPoints: null,
 		});
-		expect(rows.item.vatMinor).toBe(2547 + 1200);
+		// VAT carved out of stay + VAT row (462.00), as on the invoice line.
+		expect(rows.item.vatMinor).toBe(inclusiveVatMinor(46_200, 600));
+		expect(rows.item.vatMinor).toBe(2615);
+	});
+
+	test("spreads a VAT row over the stay and its 6% fees", () => {
+		const input = source();
+		const stayGross = stayLine().totalMinor;
+		const cleaningGross = cleaningLine().totalMinor;
+		const vatRowMinor = Math.round((stayGross + cleaningGross) * 0.06);
+		input.quote.feeLines = [
+			stayLine(),
+			cleaningLine(),
+			cityTaxLine(),
+			{ ...cityTaxLine(), name: "VAT", totalMinor: vatRowMinor },
+		];
+		input.quote.totalMinor =
+			stayGross + cleaningGross + cityTaxLine().totalMinor + vatRowMinor;
+		const rows = buildDraftOrderRows(input, contact());
+		const lines = buildChargeInvoiceLines(
+			rows.charges.map((charge) => ({
+				...charge,
+				feeSubtype: feeSubtypeFromRawPayload(charge.rawPayload),
+			})),
+		);
+
+		expect(lines.map((line) => line.productId)).toEqual(["AL", "CF", "TMT"]);
+		// Each 6% line is priced at its provider net, not the stay overstated.
+		expect(lines[0]?.price).toBe((stayGross / 100).toFixed(2));
+		expect(lines[1]?.price).toBe((cleaningGross / 100).toFixed(2));
+		expect(
+			editableInvoiceLinesTotalMinor(lines.map(toEditableInvoiceLine)),
+		).toBe(input.quote.totalMinor);
+		// The order's VAT equals the VAT Hostkit computes on the lines.
+		const invoiceVatMinor = lines.reduce((sum, line) => {
+			const net = Math.round(Number(line.price) * 100);
+			return sum + vatInclusiveGrossMinor(net, line.vat * 100) - net;
+		}, 0);
+		expect(rows.item.vatMinor).toBe(invoiceVatMinor);
+		expect(rows.item.vatMinor).toBe(vatRowMinor);
 	});
 
 	test("sums VAT rows from their raw payload subtype or explicit subtype", () => {
@@ -468,6 +509,33 @@ describe("provider VAT rows", () => {
 				{ ...base, kind: "tax", name: "City Tax", taxMinor: 800 },
 			]),
 		).toBe(57 + 1000 + 1000);
+	});
+});
+
+describe("allocateProviderVatMinor", () => {
+	test("splits in proportion to gross and keeps the exact total", () => {
+		expect(
+			allocateProviderVatMinor([45_000, 5000, 2800], [600, 600, null], 3000),
+		).toEqual({ sharesMinor: [2700, 300, 0], unplacedMinor: 0 });
+		const { sharesMinor } = allocateProviderVatMinor(
+			[100, 100, 100],
+			[600, 600, 600],
+			100,
+		);
+		expect(sharesMinor).toEqual([34, 33, 33]);
+	});
+
+	test("skips discounts and exempt rows", () => {
+		expect(
+			allocateProviderVatMinor([10_000, -1000, 800], [600, 600, 0], 540),
+		).toEqual({ sharesMinor: [540, 0, 0], unplacedMinor: 0 });
+	});
+
+	test("reports the VAT rows as unplaced without a 6% row", () => {
+		expect(allocateProviderVatMinor([800], [null], 600)).toEqual({
+			sharesMinor: [0],
+			unplacedMinor: 600,
+		});
 	});
 });
 

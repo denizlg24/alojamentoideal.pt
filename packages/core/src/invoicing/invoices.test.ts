@@ -13,6 +13,7 @@ import {
 	resolveDraftInvoiceCustomer,
 	resolveInvoiceCustomer,
 	toEditableInvoiceLine,
+	unplacedVatRowsMinor,
 } from "./invoices";
 
 const BASE_CUSTOMER = {
@@ -294,9 +295,38 @@ describe("buildChargeInvoiceLines", () => {
 		).toBe(10_800);
 	});
 
-	it("drops a VAT row when there is no housing line to fold it into", () => {
+	it("splits the VAT row over the housing and cleaning lines", () => {
+		const cleaning = {
+			feeSubtype: "cleaning",
+			grossMinor: 5000,
+			kind: "fee",
+			name: "Cleaning",
+			netMinor: 4717,
+			taxMinor: 283,
+			taxRateBasisPoints: 600,
+		};
+		const lines = buildChargeInvoiceLines([
+			stay,
+			cleaning,
+			cityTax,
+			{ ...vatRow, grossMinor: 900, taxMinor: 900 },
+		]);
+		expect(lines.map((line) => [line.productId, line.price])).toEqual([
+			["AL", "100.00"],
+			["CF", "50.00"],
+			["TMT", "8.00"],
+		]);
+		expect(
+			editableInvoiceLinesTotalMinor(lines.map(toEditableInvoiceLine)),
+		).toBe(10_000 + 5000 + 800 + 900);
+	});
+
+	it("reports a VAT row with no 6% line to carry it", () => {
 		const lines = buildChargeInvoiceLines([cityTax, vatRow]);
 		expect(lines.map((line) => line.productId)).toEqual(["TMT"]);
+		expect(unplacedVatRowsMinor([cityTax, vatRow])).toBe(600);
+		expect(unplacedVatRowsMinor([stay, cityTax, vatRow])).toBe(0);
+		expect(unplacedVatRowsMinor([stay, cityTax])).toBe(0);
 	});
 });
 
