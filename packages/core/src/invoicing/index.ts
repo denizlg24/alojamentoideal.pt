@@ -13,6 +13,8 @@ export {
 	type InvoiceCustomerInput,
 	type InvoiceLineDraft,
 	invoiceableCharges,
+	isVatChargeRow,
+	MUNICIPAL_TAX_PRODUCT_ID,
 	minorToDecimalString,
 	type ResolveCustomerResult,
 	type ResolvedInvoiceCustomer,
@@ -20,6 +22,7 @@ export {
 	resolveDraftInvoiceCustomer,
 	resolveInvoiceCustomer,
 	toEditableInvoiceLine,
+	VAT_PRODUCT_ID,
 } from "./invoices";
 export {
 	type InvoiceRequestFiscalDetails,

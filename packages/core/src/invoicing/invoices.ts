@@ -1,5 +1,6 @@
 import {
 	isMunicipalTaxFeeSubtype,
+	isVatFeeSubtype,
 	normalizeFeeSubtype,
 } from "../commerce/fee-subtypes";
 import { countryAlpha3 } from "../compliance/country-codes";
@@ -8,10 +9,13 @@ import type { HostkitAddInvoiceLineInput } from "../integrations/hostkit";
 /**
  * Portuguese invoicing constants. AL is the certified product id for local
  * lodging (Alojamento Local), TMT the municipal tourist tax; both follow the
- * legacy app's Hostkit account setup. `999999990` is the statutory customer
- * id for a final consumer without a VAT number.
+ * legacy app's Hostkit account setup. IVA is the product for a provider VAT
+ * row. `999999990` is the statutory customer id for a final consumer without
+ * a VAT number.
  */
 export const FINAL_CONSUMER_CUSTOMER_ID = "999999990";
+export const VAT_PRODUCT_ID = "IVA";
+export const MUNICIPAL_TAX_PRODUCT_ID = "TMT";
 const VAT_EXEMPTION_REASON_CODE = "M99";
 
 export interface InvoiceChargeRow {
@@ -86,19 +90,37 @@ export function resolveInvoiceCustomer(
 }
 
 /**
+ * True for a charge row that is VAT (IVA) itself: a provider line whose fee
+ * subtype is `vat`/`iva`. Classified by subtype only, never by display name.
+ * Such a row is stored as a `fee` (or a `discount` when negative).
+ */
+export function isVatChargeRow(charge: InvoiceChargeRow): boolean {
+	return (
+		(charge.kind === "fee" || charge.kind === "discount") &&
+		isVatFeeSubtype(charge.feeSubtype)
+	);
+}
+
+/**
  * Certified product mapping for order charge rows, mirroring the legacy
  * Hostkit account catalogue: AL for the stay, TMT for tourist tax (an `I`
- * line), CF for cleaning, SAL for service-type fees, EXTRAS otherwise.
+ * line), IVA for a VAT row (a regular `I` tax line, neither EXTRAS nor the
+ * municipal TMT), CF for cleaning, SAL for service-type fees, EXTRAS
+ * otherwise.
  */
 function chargeProduct(charge: InvoiceChargeRow): {
 	productId: string;
 	type: "I" | "P" | "S";
 } {
+	if (isVatChargeRow(charge)) {
+		return { productId: VAT_PRODUCT_ID, type: "I" };
+	}
+
 	switch (charge.kind) {
 		case "accommodation":
 			return { productId: "AL", type: "S" };
 		case "tax":
-			return { productId: "TMT", type: "I" };
+			return { productId: MUNICIPAL_TAX_PRODUCT_ID, type: "I" };
 		case "discount":
 			return { productId: "EXTRAS", type: "S" };
 		default:
@@ -107,7 +129,7 @@ function chargeProduct(charge: InvoiceChargeRow): {
 
 	if (charge.kind === "fee") {
 		if (isMunicipalTaxFeeSubtype(charge.feeSubtype)) {
-			return { productId: "TMT", type: "I" };
+			return { productId: MUNICIPAL_TAX_PRODUCT_ID, type: "I" };
 		}
 		switch (normalizeFeeSubtype(charge.feeSubtype)) {
 			case "cleaning":
@@ -175,13 +197,16 @@ export type InvoiceLineDraft = Omit<
  */
 export function buildInvoiceLine(charge: InvoiceChargeRow): InvoiceLineDraft {
 	const { productId, type } = chargeProduct(charge);
-	const vat = chargeVatPercent(charge);
-	// Explicit tax rows (for example the municipal tourist tax) are persisted
-	// with the whole charge in taxMinor/grossMinor and a zero netMinor. On the
-	// fiscal document they are an exempt TMT product, so their unit price is the
-	// gross charge. Ordinary VAT-bearing rows continue to use their net amount.
+	const isVatRow = isVatChargeRow(charge);
+	// A VAT row is the tax amount itself: no VAT is charged on top of it, even
+	// if an older row was stored with a rate.
+	const vat = isVatRow ? 0 : chargeVatPercent(charge);
+	// Explicit tax rows (the municipal tourist tax and a VAT row) are tax lines
+	// on the fiscal document, priced at the whole gross charge. The municipal
+	// tax is persisted with the whole charge in taxMinor and a zero netMinor.
+	// Ordinary VAT-bearing rows continue to use their net amount.
 	const lineAmountMinor =
-		charge.kind === "tax" ? charge.grossMinor : charge.netMinor;
+		charge.kind === "tax" || isVatRow ? charge.grossMinor : charge.netMinor;
 	return {
 		customDescription: charge.name,
 		discount: 0,

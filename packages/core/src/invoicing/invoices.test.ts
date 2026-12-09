@@ -7,6 +7,7 @@ import {
 	editableInvoiceLinesTotalMinor,
 	editableInvoiceLineToDraft,
 	invoiceableCharges,
+	isVatChargeRow,
 	minorToDecimalString,
 	resolveDraftInvoiceCustomer,
 	resolveInvoiceCustomer,
@@ -120,6 +121,90 @@ describe("buildInvoiceLine", () => {
 		expect(line.price).toBe("8.00");
 		expect(line.vat).toBe(0);
 		expect(line.reasonCode).toBe("M99");
+	});
+
+	it("keeps municipal tax fee subtypes on TMT", () => {
+		const line = buildInvoiceLine({
+			feeSubtype: "city_tax",
+			grossMinor: 800,
+			kind: "fee",
+			name: "City tax",
+			netMinor: 800,
+			taxMinor: 0,
+			taxRateBasisPoints: null,
+		});
+		expect(line.productId).toBe("TMT");
+		expect(line.type).toBe("I");
+		expect(line.vat).toBe(0);
+		expect(line.reasonCode).toBe("M99");
+	});
+
+	it("sends a VAT row as a regular IVA tax line, not EXTRAS or TMT", () => {
+		const charge = {
+			feeSubtype: "VAT",
+			grossMinor: 1272,
+			kind: "fee",
+			name: "IVA 6%",
+			netMinor: 1272,
+			taxMinor: 0,
+			taxRateBasisPoints: null,
+		};
+		expect(isVatChargeRow(charge)).toBe(true);
+		expect(buildInvoiceLine(charge)).toEqual({
+			customDescription: "IVA 6%",
+			discount: 0,
+			price: "12.72",
+			productId: "IVA",
+			quantity: 1,
+			reasonCode: "M99",
+			type: "I",
+			vat: 0,
+		});
+	});
+
+	it("prices a VAT row at its gross with no VAT on top, even with a stored rate", () => {
+		const line = buildInvoiceLine({
+			feeSubtype: "iva",
+			grossMinor: 1272,
+			kind: "fee",
+			name: "IVA",
+			netMinor: 1200,
+			taxMinor: 72,
+			taxRateBasisPoints: 600,
+		});
+		expect(line.productId).toBe("IVA");
+		expect(line.type).toBe("I");
+		expect(line.price).toBe("12.72");
+		expect(line.vat).toBe(0);
+	});
+
+	it("keeps a negative VAT row on the IVA tax line", () => {
+		const line = buildInvoiceLine({
+			feeSubtype: "vat",
+			grossMinor: -300,
+			kind: "discount",
+			name: "VAT adjustment",
+			netMinor: -300,
+			taxMinor: 0,
+			taxRateBasisPoints: null,
+		});
+		expect(line.productId).toBe("IVA");
+		expect(line.type).toBe("I");
+		expect(line.price).toBe("-3.00");
+	});
+
+	it("does not treat a municipal tax row named VAT as the VAT row", () => {
+		const line = buildInvoiceLine({
+			feeSubtype: "tax",
+			grossMinor: 800,
+			kind: "tax",
+			name: "VAT",
+			netMinor: 0,
+			taxMinor: 800,
+			taxRateBasisPoints: null,
+		});
+		expect(line.productId).toBe("TMT");
+		expect(line.type).toBe("I");
 	});
 
 	it("maps cleaning fees by subtype", () => {

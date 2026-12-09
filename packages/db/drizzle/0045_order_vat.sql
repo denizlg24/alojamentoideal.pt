@@ -13,6 +13,7 @@ ALTER TABLE "order_item_charges" ADD CONSTRAINT "order_item_charges_tax_minor_si
 --   (inclusiveNetMinor), falling back to round(gross / 1.06);
 -- * the municipal tourist tax ('tax' rows and 'fee' rows whose subtype is a
 --   tourist tax, see fee-subtypes.ts) is outside VAT scope and left untouched;
+-- * 'fee'/'discount' rows that are VAT itself (vat/iva subtype) carry no VAT of their own;
 -- * a discount only gets VAT when its stay rows have no provider-supplied
 --   inclusive tax (rate unknown);
 -- * rows with provider-supplied inclusive tax and items that already have a
@@ -35,6 +36,11 @@ WITH "vat_candidates" AS (
 			c."kind" = 'fee'
 			AND lower(regexp_replace(trim(coalesce(c."raw_payload"->>'feeSubtype', c."raw_payload"->>'type', '')), '[\s-]+', '_', 'g'))
 				IN ('city_tax', 'municipal_tax', 'tax', 'tourist_tax', 'touristic_tax')
+		)
+		AND NOT (
+			c."kind" IN ('fee', 'discount')
+			AND lower(regexp_replace(trim(coalesce(c."raw_payload"->>'feeSubtype', c."raw_payload"->>'type', '')), '[\s-]+', '_', 'g'))
+				IN ('iva', 'value_added_tax', 'vat')
 		)
 		AND NOT (
 			c."kind" = 'discount'

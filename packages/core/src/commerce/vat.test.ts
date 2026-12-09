@@ -95,6 +95,17 @@ describe("chargeVatRateBasisPoints", () => {
 		);
 	});
 
+	test("carves no VAT out of a provider VAT row", () => {
+		for (const subtype of ["vat", "VAT", "iva", "value-added-tax"]) {
+			expect(
+				chargeVatRateBasisPoints("accommodation", "fee", subtype),
+			).toBeNull();
+			expect(
+				chargeVatRateBasisPoints("accommodation", "discount", subtype),
+			).toBeNull();
+		}
+	});
+
 	test("leaves the municipal tax and activities outside VAT", () => {
 		expect(chargeVatRateBasisPoints("accommodation", "tax")).toBeNull();
 		expect(chargeVatRateBasisPoints("activity", "activity")).toBeNull();

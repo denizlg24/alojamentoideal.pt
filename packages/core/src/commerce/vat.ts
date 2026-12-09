@@ -13,11 +13,13 @@
  *   the same rate.
  * - The municipal tourist tax (Taxa Municipal Turística) is a municipal levy
  *   outside the scope of IVA: no VAT is added or carved out of it.
+ * - A provider line that is VAT itself (`vat`/`iva` fee subtype) is tax, not
+ *   a taxable fee: no VAT is carved out of it.
  * - Activities are priced by the tour provider; no VAT rule is applied to them
  *   here (their charges keep whatever tax the provider quote carries).
  */
 
-import { isMunicipalTaxFeeSubtype } from "./fee-subtypes";
+import { isMunicipalTaxFeeSubtype, isVatFeeSubtype } from "./fee-subtypes";
 
 /** Reduced IVA rate for lodging on mainland Portugal, in basis points. */
 export const ACCOMMODATION_VAT_RATE_BASIS_POINTS = 600;
@@ -25,7 +27,8 @@ export const ACCOMMODATION_VAT_RATE_BASIS_POINTS = 600;
 /**
  * VAT rate, in basis points, for an order charge, or `null` when the charge is
  * outside the scope of VAT (municipal tax, including `fee` rows whose subtype
- * is the tourist tax) or no VAT rule applies (activities).
+ * is the tourist tax, and `fee`/`discount` rows that are VAT itself) or no VAT rule
+ * applies (activities).
  */
 export function chargeVatRateBasisPoints(
 	itemType: string,
@@ -37,10 +40,13 @@ export function chargeVatRateBasisPoints(
 	}
 	switch (chargeKind) {
 		case "accommodation":
-		case "discount":
 			return ACCOMMODATION_VAT_RATE_BASIS_POINTS;
+		case "discount":
+			return isVatFeeSubtype(feeSubtype)
+				? null
+				: ACCOMMODATION_VAT_RATE_BASIS_POINTS;
 		case "fee":
-			return isMunicipalTaxFeeSubtype(feeSubtype)
+			return isMunicipalTaxFeeSubtype(feeSubtype) || isVatFeeSubtype(feeSubtype)
 				? null
 				: ACCOMMODATION_VAT_RATE_BASIS_POINTS;
 		default:
