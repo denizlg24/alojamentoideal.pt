@@ -371,7 +371,7 @@ export function OrderOverview({ detail }: { detail: OrderDetail }) {
 						)}
 						{pricing.taxMinor > 0 && (
 							<Field
-								label="Tax"
+								label="Municipal tax"
 								value={formatMinor(pricing.taxMinor, pricing.currency)}
 							/>
 						)}
@@ -379,6 +379,12 @@ export function OrderOverview({ detail }: { detail: OrderDetail }) {
 							label="Total"
 							value={formatMinor(pricing.totalMinor, pricing.currency)}
 						/>
+						{pricing.vatMinor > 0 && (
+							<Field
+								label="Includes VAT (IVA)"
+								value={formatMinor(pricing.vatMinor, pricing.currency)}
+							/>
+						)}
 						<Field
 							label="Paid"
 							value={formatMinor(pricing.amountPaidMinor, pricing.currency)}

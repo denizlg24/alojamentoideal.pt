@@ -80,6 +80,11 @@ function itemTypeLabel(type: string): string {
 	return type;
 }
 
+/** Tax split for an item: VAT is inside the total, municipal tax on top. */
+function itemTaxSummary(pricing: NonNullable<OrderDetailItem["pricing"]>) {
+	return `VAT ${formatMoneyMinor(pricing.vatMinor, pricing.currency)} · Municipal tax ${formatMoneyMinor(pricing.taxMinor, pricing.currency)}`;
+}
+
 function pluralize(count: number, singular: string, plural: string): string {
 	return `${count} ${count === 1 ? singular : plural}`;
 }
@@ -358,6 +363,14 @@ export default async function OrderDetailPage({
 							value={formatMoneyMinor(pricing.totalMinor, pricing.currency)}
 						/>
 						<DefinitionRow
+							label="Municipal tax"
+							value={formatMoneyMinor(pricing.taxMinor, pricing.currency)}
+						/>
+						<DefinitionRow
+							label="VAT (IVA) included"
+							value={formatMoneyMinor(pricing.vatMinor, pricing.currency)}
+						/>
+						<DefinitionRow
 							label="Paid"
 							value={formatMoneyMinor(
 								pricing.amountPaidMinor,
@@ -413,11 +426,14 @@ export default async function OrderDetailPage({
 										) : null}
 										{booking ? <StatusDot status={booking.status} /> : null}
 										{item.pricing ? (
-											<span className="text-sm tabular-nums">
+											<span className="text-right text-sm tabular-nums">
 												{formatMoneyMinor(
 													item.pricing.totalMinor,
 													item.pricing.currency,
 												)}
+												<span className="block text-muted-foreground text-xs">
+													{itemTaxSummary(item.pricing)}
+												</span>
 											</span>
 										) : null}
 									</div>

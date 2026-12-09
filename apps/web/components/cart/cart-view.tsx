@@ -473,7 +473,7 @@ export function CartView() {
 						</div>
 						{cart.taxMinor > 0 && (
 							<div className="flex items-center justify-between text-muted-foreground">
-								<span>Taxes</span>
+								<span>Municipal tax</span>
 								<span>{formatMinor(cart.taxMinor, cart.currency)}</span>
 							</div>
 						)}
