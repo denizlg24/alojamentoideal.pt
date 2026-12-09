@@ -61,6 +61,20 @@ const PRODUCT_PRESETS = [
 	{ id: "EXTRAS", label: "Extras" },
 ] as const;
 
+/**
+ * Tax presets are `I` lines outside VAT, like the auto-mapping sends them
+ * (0% VAT with exemption reason M99), so picking one sets those fields too.
+ * There is no VAT (IVA) preset: Hostkit applies VAT itself from each line's
+ * rate, so VAT is never sent as a line of its own.
+ */
+const TAX_PRODUCT_IDS: ReadonlySet<string> = new Set(["TMT"]);
+
+function presetDefaults(productId: string): Partial<EditableInvoiceLine> {
+	return TAX_PRODUCT_IDS.has(productId)
+		? { reasonCode: "M99", type: "I", vat: 0 }
+		: {};
+}
+
 function blankLine(): EditableInvoiceLine {
 	return {
 		customDescription: "",
@@ -443,6 +457,7 @@ export function InvoicePanel({
 													updateLine(index, {
 														productId: value,
 														productLabel: productLabel(value),
+														...presetDefaults(value),
 													});
 												}
 											}}

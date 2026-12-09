@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import {
+	buildChargeInvoiceLines,
 	buildInvoiceCustomerDraft,
 	buildInvoiceLine,
 	chargeVatPercent,
@@ -7,10 +8,12 @@ import {
 	editableInvoiceLinesTotalMinor,
 	editableInvoiceLineToDraft,
 	invoiceableCharges,
+	isVatChargeRow,
 	minorToDecimalString,
 	resolveDraftInvoiceCustomer,
 	resolveInvoiceCustomer,
 	toEditableInvoiceLine,
+	unplacedVatRowsMinor,
 } from "./invoices";
 
 const BASE_CUSTOMER = {
@@ -122,6 +125,79 @@ describe("buildInvoiceLine", () => {
 		expect(line.reasonCode).toBe("M99");
 	});
 
+	it("keeps municipal tax fee subtypes on TMT", () => {
+		const line = buildInvoiceLine({
+			feeSubtype: "city_tax",
+			grossMinor: 800,
+			kind: "fee",
+			name: "City tax",
+			netMinor: 800,
+			taxMinor: 0,
+			taxRateBasisPoints: null,
+		});
+		expect(line.productId).toBe("TMT");
+		expect(line.type).toBe("I");
+		expect(line.vat).toBe(0);
+		expect(line.reasonCode).toBe("M99");
+	});
+
+	it.each([
+		["fee", "VAT", "IVA 6%"],
+		["fee", "iva", "IVA"],
+		["discount", "vat", "VAT adjustment"],
+		["tax", "tax", "VAT"],
+		["tax", "tax", "IVA 6%"],
+		["tax", "tax", "Value Added Tax"],
+		["tax", "tax", "Imposto sobre o Valor Acrescentado"],
+	])("recognises a %p row (%p) named %p as VAT", (kind, feeSubtype, name) => {
+		expect(
+			isVatChargeRow({
+				feeSubtype,
+				grossMinor: 500,
+				kind,
+				name,
+				netMinor: 0,
+				taxMinor: 500,
+				taxRateBasisPoints: null,
+			}),
+		).toBe(true);
+	});
+
+	it.each([
+		"City Tax",
+		"Touristic tax",
+		"Taxa Municipal Turística",
+		"Tourist tax (VAT exempt)",
+		"Private",
+	])("keeps a tax row named %p on TMT", (name) => {
+		const line = buildInvoiceLine({
+			feeSubtype: "tax",
+			grossMinor: 800,
+			kind: "tax",
+			name,
+			netMinor: 0,
+			taxMinor: 800,
+			taxRateBasisPoints: null,
+		});
+		expect(line.productId).toBe("TMT");
+		expect(line.type).toBe("I");
+		expect(line.price).toBe("8.00");
+	});
+
+	it("does not classify a priced fee as VAT by its name", () => {
+		const line = buildInvoiceLine({
+			feeSubtype: "fee",
+			grossMinor: 1060,
+			kind: "fee",
+			name: "Late check-in (IVA incluído)",
+			netMinor: 1000,
+			taxMinor: 60,
+			taxRateBasisPoints: 600,
+		});
+		expect(line.productId).toBe("EXTRAS");
+		expect(line.vat).toBe(6);
+	});
+
 	it("maps cleaning fees by subtype", () => {
 		const line = buildInvoiceLine({
 			feeSubtype: "cleaning",
@@ -161,6 +237,96 @@ describe("buildInvoiceLine", () => {
 		});
 		expect(line.price).toBe("-10.00");
 		expect(line.productId).toBe("EXTRAS");
+	});
+});
+
+describe("buildChargeInvoiceLines", () => {
+	const stay = {
+		feeSubtype: null,
+		grossMinor: 10_000,
+		kind: "accommodation",
+		name: "Stay",
+		netMinor: 9434,
+		taxMinor: 566,
+		taxRateBasisPoints: 600,
+	};
+	const cityTax = {
+		feeSubtype: "tax",
+		grossMinor: 800,
+		kind: "tax",
+		name: "City Tax",
+		netMinor: 0,
+		taxMinor: 800,
+		taxRateBasisPoints: null,
+	};
+	const vatRow = {
+		feeSubtype: "tax",
+		grossMinor: 600,
+		kind: "tax",
+		name: "VAT",
+		netMinor: 0,
+		taxMinor: 600,
+		taxRateBasisPoints: null,
+	};
+
+	it("never sends a VAT row as its own line", () => {
+		const lines = buildChargeInvoiceLines([stay, cityTax, vatRow]);
+		expect(lines.map((line) => line.productId)).toEqual(["AL", "TMT"]);
+		expect(lines.map((line) => line.customDescription)).toEqual([
+			"Stay",
+			"City Tax",
+		]);
+	});
+
+	it("folds the VAT row into the housing line so the total is unchanged", () => {
+		const lines = buildChargeInvoiceLines([stay, cityTax, vatRow]);
+		expect(lines[0]).toMatchObject({ price: "100.00", type: "S", vat: 6 });
+		expect(lines[1]).toMatchObject({ price: "8.00", type: "I", vat: 0 });
+		expect(
+			editableInvoiceLinesTotalMinor(lines.map(toEditableInvoiceLine)),
+		).toBe(10_000 + 800 + 600);
+	});
+
+	it("leaves housing plus municipal tax untouched without a VAT row", () => {
+		const lines = buildChargeInvoiceLines([stay, cityTax]);
+		expect(lines).toEqual([buildInvoiceLine(stay), buildInvoiceLine(cityTax)]);
+		expect(
+			editableInvoiceLinesTotalMinor(lines.map(toEditableInvoiceLine)),
+		).toBe(10_800);
+	});
+
+	it("splits the VAT row over the housing and cleaning lines", () => {
+		const cleaning = {
+			feeSubtype: "cleaning",
+			grossMinor: 5000,
+			kind: "fee",
+			name: "Cleaning",
+			netMinor: 4717,
+			taxMinor: 283,
+			taxRateBasisPoints: 600,
+		};
+		const lines = buildChargeInvoiceLines([
+			stay,
+			cleaning,
+			cityTax,
+			{ ...vatRow, grossMinor: 900, taxMinor: 900 },
+		]);
+		expect(lines.map((line) => [line.productId, line.price])).toEqual([
+			["AL", "100.00"],
+			["CF", "50.00"],
+			["TMT", "8.00"],
+		]);
+		expect(
+			editableInvoiceLinesTotalMinor(lines.map(toEditableInvoiceLine)),
+		).toBe(10_000 + 5000 + 800 + 900);
+	});
+
+	it("reports a VAT row with no 6% line to carry it", () => {
+		const lines = buildChargeInvoiceLines([cityTax, vatRow]);
+		expect(lines.map((line) => line.productId)).toEqual(["TMT"]);
+		expect(unplacedVatRowsMinor([cityTax, vatRow])).toBe(600);
+		expect(unplacedVatRowsMinor([stay, cityTax, vatRow])).toBe(0);
+		expect(unplacedVatRowsMinor([stay, cityTax])).toBe(0);
 	});
 });
 

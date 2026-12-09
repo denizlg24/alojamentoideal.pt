@@ -224,5 +224,30 @@ describe("AccommodationQuoteService", () => {
 			expect(quote.taxTotal).toBe(42);
 			expect(quote.total).toBe(1042);
 		});
+
+		test("neither caps nor counts a VAT tax line as municipal tax", async () => {
+			const quote = await quoteFor(
+				10,
+				[
+					cityTax(10),
+					{
+						charge_type_label: "per night",
+						fee_charge_type: "Per Night",
+						fee_name: "IVA 6%",
+						fee_type: "tax",
+						quantity: 10,
+						total: 60,
+					},
+				],
+				1000,
+			);
+			const vat = quote.fees.find((fee) => fee.name === "IVA 6%");
+
+			expect(vat).toMatchObject({ quantity: 10, total: 60, type: "tax" });
+			// Only the city tax is municipal tax (capped at 7 nights).
+			expect(quote.taxTotal).toBe(42);
+			// The VAT line stays in the total in full.
+			expect(quote.total).toBe(1102);
+		});
 	});
 });

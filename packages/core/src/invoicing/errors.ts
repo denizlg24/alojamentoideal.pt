@@ -14,7 +14,8 @@ export type InvoicingErrorCode =
 	| "property_unconfigured"
 	| "provider_closed_but_persistence_failed"
 	| "provider_error"
-	| "reservation_code_unavailable";
+	| "reservation_code_unavailable"
+	| "vat_row_unplaced";
 
 /**
  * Domain error for fiscal-document operations. Messages are operator-facing

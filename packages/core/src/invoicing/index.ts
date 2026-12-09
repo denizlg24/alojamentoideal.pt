@@ -1,5 +1,6 @@
 export { InvoicingError, type InvoicingErrorCode } from "./errors";
 export {
+	buildChargeInvoiceLines,
 	buildInvoiceCustomerDraft,
 	buildInvoiceLine,
 	chargeVatPercent,
@@ -12,12 +13,16 @@ export {
 	type InvoiceCustomerInput,
 	type InvoiceLineDraft,
 	invoiceableCharges,
+	isVatChargeRow,
+	MUNICIPAL_TAX_PRODUCT_ID,
 	minorToDecimalString,
 	type ResolveCustomerResult,
 	type ResolvedInvoiceCustomer,
+	reconcileInvoiceLinesTotal,
 	resolveDraftInvoiceCustomer,
 	resolveInvoiceCustomer,
 	toEditableInvoiceLine,
+	unplacedVatRowsMinor,
 } from "./invoices";
 export {
 	type InvoiceRequestFiscalDetails,

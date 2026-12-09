@@ -1190,12 +1190,15 @@ export const order = pgTable(
 		stripePaymentMethodLast4: text("stripe_payment_method_last4"),
 		stripePaymentMethodType: text("stripe_payment_method_type"),
 		subtotalMinor: bigint("subtotal_minor", { mode: "number" }).notNull(),
+		/** Municipal tourist tax charged on top of the stay (outside VAT scope). */
 		taxMinor: bigint("tax_minor", { mode: "number" }).notNull().default(0),
 		totalMinor: bigint("total_minor", { mode: "number" }).notNull(),
 		updatedAt: timestampWithTimezone("updated_at").notNull().defaultNow(),
 		userId: text("user_id").references(() => user.id, {
 			onDelete: "set null",
 		}),
+		/** VAT (IVA) already included in `total_minor`; display only, never added again. */
+		vatMinor: bigint("vat_minor", { mode: "number" }).notNull().default(0),
 	},
 	(table) => [
 		uniqueIndex("orders_public_reference_uidx").on(table.publicReference),
@@ -1220,6 +1223,7 @@ export const order = pgTable(
 		// positive amount subtracted from total_minor, mirroring carts).
 		check("orders_subtotal_minor_nonneg", sql`${table.subtotalMinor} >= 0`),
 		check("orders_tax_minor_nonneg", sql`${table.taxMinor} >= 0`),
+		check("orders_vat_minor_nonneg", sql`${table.vatMinor} >= 0`),
 		check("orders_total_minor_nonneg", sql`${table.totalMinor} >= 0`),
 		check("orders_discount_minor_nonneg", sql`${table.discountMinor} >= 0`),
 		check(
@@ -1390,11 +1394,14 @@ export const orderItem = pgTable(
 		),
 		status: text("status").notNull().default("draft"),
 		subtotalMinor: bigint("subtotal_minor", { mode: "number" }).notNull(),
+		/** Municipal tourist tax charged on top of the stay (outside VAT scope). */
 		taxMinor: bigint("tax_minor", { mode: "number" }).notNull().default(0),
 		titleSnapshot: text("title_snapshot").notNull(),
 		totalMinor: bigint("total_minor", { mode: "number" }).notNull(),
 		type: text("type").notNull(),
 		updatedAt: timestampWithTimezone("updated_at").notNull().defaultNow(),
+		/** VAT (IVA) already included in `total_minor`; display only, never added again. */
+		vatMinor: bigint("vat_minor", { mode: "number" }).notNull().default(0),
 	},
 	(table) => [
 		index("order_items_order_id_idx").on(table.orderId),
@@ -1410,6 +1417,7 @@ export const orderItem = pgTable(
 			sql`${table.subtotalMinor} >= 0`,
 		),
 		check("order_items_tax_minor_nonneg", sql`${table.taxMinor} >= 0`),
+		check("order_items_vat_minor_nonneg", sql`${table.vatMinor} >= 0`),
 		check("order_items_total_minor_nonneg", sql`${table.totalMinor} >= 0`),
 		check(
 			"order_items_discount_minor_nonneg",
@@ -1958,8 +1966,13 @@ export const orderItemCharge = pgTable(
 			table.position,
 		),
 		// gross/net/unit_net are intentionally signed: discount charge rows store
-		// negative amounts (see buildDiscountChargeRow). Only tax is non-negative.
-		check("order_item_charges_tax_minor_nonneg", sql`${table.taxMinor} >= 0`),
+		// negative amounts (see buildDiscountChargeRow). Tax may only be negative
+		// on a negative row: a discount on a stay (a coupon, or a negative
+		// provider line) carries negative VAT carved out of its negative gross.
+		check(
+			"order_item_charges_tax_minor_sign_check",
+			sql`${table.taxMinor} >= 0 or ${table.grossMinor} < 0`,
+		),
 		check(
 			"order_item_charges_kind_check",
 			sql`${table.kind} in ('accommodation', 'activity', 'tax', 'discount', 'fee')`,

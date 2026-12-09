@@ -27,6 +27,13 @@ import {
 import { invoicingEnabled, invoicingService } from "@/lib/api/invoicing";
 import { formatDate, formatDateTime, formatMoneyMinor } from "@/lib/format";
 import { buildRefundPolicySuggestions } from "@/lib/orders/refund-policy";
+import {
+	formatVatRate,
+	itemTaxBreakdown,
+	orderTaxBreakdown,
+	type TaxBreakdown,
+	type TaxBreakdownMismatch,
+} from "@/lib/orders/tax-breakdown";
 import { ConversationPanel } from "./conversation-panel";
 import { GuestEditDialog } from "./guest-edit-dialog";
 import { InvoiceActions } from "./invoice-actions";
@@ -78,6 +85,122 @@ function itemTypeLabel(type: string): string {
 		return "Activity";
 	}
 	return type;
+}
+
+/**
+ * Tax split for an item: the accommodation price with its VAT (IVA) inside,
+ * the municipal tax on top. Zero parts are left out (activities carry no VAT
+ * rule, so "VAT €0.00" would read as zero-rated); null when there is nothing
+ * to show.
+ */
+function itemTaxSummary(item: OrderDetailItem): string | null {
+	const breakdown = itemTaxBreakdown(item);
+	if (!breakdown) {
+		return null;
+	}
+	const money = (minor: number) => formatMoneyMinor(minor, breakdown.currency);
+	const parts: string[] = [];
+	if (breakdown.vatMinor !== 0) {
+		parts.push(
+			`Accommodation ${money(breakdown.accommodationMinor)} incl. ${vatLabel(
+				breakdown.vatRateBasisPoints,
+			)} ${money(breakdown.vatMinor)} (net ${money(breakdown.accommodationNetMinor)})`,
+		);
+	}
+	if (breakdown.municipalTaxMinor !== 0) {
+		parts.push(`Municipal tax ${money(breakdown.municipalTaxMinor)}`);
+	}
+	return parts.length > 0 ? parts.join(" · ") : null;
+}
+
+function vatLabel(rateBasisPoints: number | null): string {
+	return rateBasisPoints === null
+		? "VAT"
+		: `${formatVatRate(rateBasisPoints)} VAT`;
+}
+
+const MISMATCH_LABELS: Record<TaxBreakdownMismatch["field"], string> = {
+	municipalTax: "Municipal tax",
+	total: "Charge rows total",
+	vat: "VAT",
+};
+
+/**
+ * Order money split: accommodation with VAT included (net + VAT shown as its
+ * parts, never added again), municipal tax on top, then the total charged.
+ * Stored figures that disagree with the charge rows are listed, not hidden.
+ */
+function PriceBreakdown({ breakdown }: { breakdown: TaxBreakdown }) {
+	const money = (minor: number) => formatMoneyMinor(minor, breakdown.currency);
+	const rows: { indent?: boolean; label: string; value: number }[] = [];
+	if (breakdown.accommodationMinor !== 0) {
+		rows.push({
+			label:
+				breakdown.vatMinor !== 0
+					? `Accommodation (incl. ${vatLabel(breakdown.vatRateBasisPoints)})`
+					: "Accommodation",
+			value: breakdown.accommodationMinor,
+		});
+		if (breakdown.vatMinor !== 0) {
+			rows.push({
+				indent: true,
+				label: "Net (excl. VAT)",
+				value: breakdown.accommodationNetMinor,
+			});
+			rows.push({
+				indent: true,
+				label: `${vatLabel(breakdown.vatRateBasisPoints)} (IVA) included`,
+				value: breakdown.vatMinor,
+			});
+		}
+	}
+	if (breakdown.otherMinor !== 0) {
+		rows.push({ label: "Activities", value: breakdown.otherMinor });
+	}
+	if (breakdown.municipalTaxMinor !== 0) {
+		rows.push({ label: "Municipal tax", value: breakdown.municipalTaxMinor });
+	}
+	if (breakdown.adjustmentsMinor !== 0) {
+		rows.push({
+			label: "Order adjustments",
+			value: breakdown.adjustmentsMinor,
+		});
+	}
+
+	return (
+		<section className="mt-6 max-w-md">
+			<h2 className="font-medium text-sm">Price breakdown</h2>
+			<dl className="mt-2 space-y-1 text-sm tabular-nums">
+				{rows.map((row) => (
+					<div
+						className={`flex justify-between gap-6 ${
+							row.indent ? "pl-4 text-muted-foreground" : ""
+						}`}
+						key={row.label}
+					>
+						<dt>{row.label}</dt>
+						<dd>{money(row.value)}</dd>
+					</div>
+				))}
+				<div className="flex justify-between gap-6 border-border/60 border-t pt-1 font-medium">
+					<dt>Total charged</dt>
+					<dd>{money(breakdown.totalMinor)}</dd>
+				</div>
+			</dl>
+			{breakdown.mismatches.length > 0 ? (
+				<ul className="mt-2 space-y-0.5 text-amber-600 text-xs dark:text-amber-500">
+					{breakdown.mismatches.map((mismatch) => (
+						<li className="flex items-center gap-1" key={mismatch.field}>
+							<TriangleAlert className="size-3.5 shrink-0" />
+							{MISMATCH_LABELS[mismatch.field]} stored on the order is{" "}
+							{money(mismatch.storedMinor)}, the charge rows give{" "}
+							{money(mismatch.computedMinor)}.
+						</li>
+					))}
+				</ul>
+			) : null}
+		</section>
+	);
 }
 
 function pluralize(count: number, singular: string, plural: string): string {
@@ -354,10 +477,6 @@ export default async function OrderDetailPage({
 				{pricing ? (
 					<>
 						<DefinitionRow
-							label="Total"
-							value={formatMoneyMinor(pricing.totalMinor, pricing.currency)}
-						/>
-						<DefinitionRow
 							label="Paid"
 							value={formatMoneyMinor(
 								pricing.amountPaidMinor,
@@ -378,6 +497,10 @@ export default async function OrderDetailPage({
 					</>
 				) : null}
 			</dl>
+
+			{pricing ? (
+				<PriceBreakdown breakdown={orderTaxBreakdown(pricing, detail.items)} />
+			) : null}
 
 			<ConversationPanel
 				channelName={channelName}
@@ -413,11 +536,16 @@ export default async function OrderDetailPage({
 										) : null}
 										{booking ? <StatusDot status={booking.status} /> : null}
 										{item.pricing ? (
-											<span className="text-sm tabular-nums">
+											<span className="text-right text-sm tabular-nums">
 												{formatMoneyMinor(
 													item.pricing.totalMinor,
 													item.pricing.currency,
 												)}
+												{itemTaxSummary(item) ? (
+													<span className="block text-muted-foreground text-xs">
+														{itemTaxSummary(item)}
+													</span>
+												) : null}
 											</span>
 										) : null}
 									</div>

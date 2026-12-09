@@ -1,13 +1,22 @@
+import {
+	isMunicipalTaxFeeSubtype,
+	isVatCharge,
+	normalizeFeeSubtype,
+} from "../commerce/fee-subtypes";
+import { allocateProviderVatMinor, inclusiveNetMinor } from "../commerce/vat";
 import { countryAlpha3 } from "../compliance/country-codes";
 import type { HostkitAddInvoiceLineInput } from "../integrations/hostkit";
 
 /**
  * Portuguese invoicing constants. AL is the certified product id for local
  * lodging (Alojamento Local), TMT the municipal tourist tax; both follow the
- * legacy app's Hostkit account setup. `999999990` is the statutory customer
- * id for a final consumer without a VAT number.
+ * legacy app's Hostkit account setup. There is deliberately no VAT (IVA)
+ * product: Hostkit applies VAT itself on each line from its `vat` rate, so VAT
+ * is never sent as a line of its own. `999999990` is the statutory customer id
+ * for a final consumer without a VAT number.
  */
 export const FINAL_CONSUMER_CUSTOMER_ID = "999999990";
+export const MUNICIPAL_TAX_PRODUCT_ID = "TMT";
 const VAT_EXEMPTION_REASON_CODE = "M99";
 
 export interface InvoiceChargeRow {
@@ -82,9 +91,21 @@ export function resolveInvoiceCustomer(
 }
 
 /**
+ * True for a charge row that is VAT (IVA) itself: a provider line whose fee
+ * subtype is `vat`/`iva`, or a Hostify `tax` row named as VAT (Hostify has no
+ * VAT fee type, so a VAT fee arrives as `fee_type: "tax"`). See
+ * {@link isVatCharge}. Such a row is never sent to Hostkit as a line (see
+ * {@link buildChargeInvoiceLines}).
+ */
+export function isVatChargeRow(charge: InvoiceChargeRow): boolean {
+	return isVatCharge(charge);
+}
+
+/**
  * Certified product mapping for order charge rows, mirroring the legacy
  * Hostkit account catalogue: AL for the stay, TMT for tourist tax (an `I`
- * line), CF for cleaning, SAL for service-type fees, EXTRAS otherwise.
+ * line), CF for cleaning, SAL for service-type fees, EXTRAS otherwise. VAT
+ * rows have no product: they are folded into the 6% lines instead.
  */
 function chargeProduct(charge: InvoiceChargeRow): {
 	productId: string;
@@ -94,7 +115,7 @@ function chargeProduct(charge: InvoiceChargeRow): {
 		case "accommodation":
 			return { productId: "AL", type: "S" };
 		case "tax":
-			return { productId: "TMT", type: "I" };
+			return { productId: MUNICIPAL_TAX_PRODUCT_ID, type: "I" };
 		case "discount":
 			return { productId: "EXTRAS", type: "S" };
 		default:
@@ -102,6 +123,9 @@ function chargeProduct(charge: InvoiceChargeRow): {
 	}
 
 	if (charge.kind === "fee") {
+		if (isMunicipalTaxFeeSubtype(charge.feeSubtype)) {
+			return { productId: MUNICIPAL_TAX_PRODUCT_ID, type: "I" };
+		}
 		switch (normalizeFeeSubtype(charge.feeSubtype)) {
 			case "cleaning":
 			case "cleaning_fee":
@@ -109,12 +133,6 @@ function chargeProduct(charge: InvoiceChargeRow): {
 			case "breakfast":
 			case "breakfast_fee":
 				return { productId: "PA", type: "P" };
-			case "city_tax":
-			case "municipal_tax":
-			case "tax":
-			case "tourist_tax":
-			case "touristic_tax":
-				return { productId: "TMT", type: "I" };
 			case "administrative":
 			case "administrative_fee":
 			case "booking_fee":
@@ -133,15 +151,6 @@ function chargeProduct(charge: InvoiceChargeRow): {
 	}
 
 	return { productId: "EXTRAS", type: "S" };
-}
-
-function normalizeFeeSubtype(value: string | null): string | null {
-	const normalized =
-		value
-			?.trim()
-			.toLowerCase()
-			.replace(/[\s-]+/g, "_") ?? "";
-	return normalized || null;
 }
 
 /** Formats a minor-unit amount as the decimal string Hostkit expects. */
@@ -200,6 +209,126 @@ export function buildInvoiceLine(charge: InvoiceChargeRow): InvoiceLineDraft {
 		type,
 		vat,
 	};
+}
+
+/**
+ * Invoice lines for an item's charge rows, reconciled to what the guest paid.
+ *
+ * A provider VAT (IVA) row (see {@link isVatChargeRow}) is never sent as a
+ * line: Hostkit applies the 6% VAT itself on each line from its `vat` rate,
+ * so a separate VAT line would put the VAT on the document twice. The VAT
+ * row's amount is part of what the guest paid, so it is split over the 6%
+ * lines (stay, cleaning and other fees billed with the stay) in proportion to
+ * their gross (see `allocateProviderVatMinor`). Each of those lines is priced
+ * at the net of (gross + share), and Hostkit's own VAT on it covers the share.
+ * When no 6% line can carry the VAT row it is left out of the lines; see
+ * {@link unplacedVatRowsMinor}, which the automatic issuance path checks.
+ *
+ * Each line is priced at its net and Hostkit adds VAT back per line, so a
+ * gross with no exact 6% net (see `inclusiveNetMinor`) would leave the
+ * document a cent off. Only that rounding drift is absorbed: the search is
+ * limited to a couple of cents so a real mismatch in the charge rows is never
+ * hidden.
+ */
+export function buildChargeInvoiceLines(
+	charges: readonly InvoiceChargeRow[],
+): InvoiceLineDraft[] {
+	const { lineCharges, sharesMinor, unplacedMinor, vatRowsMinor } =
+		splitVatRows(charges);
+	const lines = lineCharges.map((charge, index) => {
+		const line = buildInvoiceLine(charge);
+		const share = sharesMinor[index] ?? 0;
+		return share === 0
+			? line
+			: {
+					...line,
+					price: minorToDecimalString(
+						inclusiveNetMinor(charge.grossMinor + share, line.vat * 100),
+					),
+				};
+	});
+
+	const grossTotalMinor =
+		lineCharges.reduce((sum, charge) => sum + charge.grossMinor, 0) +
+		vatRowsMinor -
+		unplacedMinor;
+	return reconcileInvoiceLinesTotal(
+		lines,
+		grossTotalMinor,
+		CHARGE_LINE_ROUNDING_TOLERANCE_MINOR,
+	);
+}
+
+/**
+ * Amount of an item's provider VAT rows that no invoice line can carry (no 6%
+ * line to fold it into), so {@link buildChargeInvoiceLines} leaves it out and
+ * the document would total less than what the guest paid. Zero otherwise.
+ */
+export function unplacedVatRowsMinor(
+	charges: readonly InvoiceChargeRow[],
+): number {
+	return splitVatRows(charges).unplacedMinor;
+}
+
+function splitVatRows(charges: readonly InvoiceChargeRow[]): {
+	lineCharges: InvoiceChargeRow[];
+	sharesMinor: number[];
+	unplacedMinor: number;
+	vatRowsMinor: number;
+} {
+	const lineCharges = charges.filter((charge) => !isVatChargeRow(charge));
+	const vatRowsMinor = charges
+		.filter(isVatChargeRow)
+		.reduce((sum, charge) => sum + charge.grossMinor, 0);
+	const { sharesMinor, unplacedMinor } = allocateProviderVatMinor(
+		lineCharges.map((charge) => charge.grossMinor),
+		lineCharges.map((charge) =>
+			charge.kind === "tax" ? null : chargeVatPercent(charge) * 100,
+		),
+		vatRowsMinor,
+	);
+	return { lineCharges, sharesMinor, unplacedMinor, vatRowsMinor };
+}
+
+const CHARGE_LINE_ROUNDING_TOLERANCE_MINOR = 2;
+
+/**
+ * Nudges one line's price so the lines total `targetMinor` as Hostkit computes
+ * it ({@link editableInvoiceLinesTotalMinor}). Lines are tried last to first;
+ * VAT can make some totals unreachable on a given line, in which case the next
+ * one is tried, and the closest total is kept if none reaches the target.
+ */
+export function reconcileInvoiceLinesTotal(
+	lines: InvoiceLineDraft[],
+	targetMinor: number,
+	maxOffsetMinor = 200,
+): InvoiceLineDraft[] {
+	const totalOf = (candidate: InvoiceLineDraft[]) =>
+		editableInvoiceLinesTotalMinor(candidate.map(toEditableInvoiceLine));
+	let best = lines;
+	let bestDistance = Math.abs(totalOf(lines) - targetMinor);
+	if (bestDistance === 0) return lines;
+
+	for (let index = lines.length - 1; index >= 0; index -= 1) {
+		const baseMinor = Math.round(Number(lines[index]?.price ?? 0) * 100);
+		if (baseMinor === 0) continue;
+		for (let step = 1; step <= maxOffsetMinor; step += 1) {
+			for (const offset of [-step, step]) {
+				const candidate = lines.map((line, lineIndex) =>
+					lineIndex === index
+						? { ...line, price: minorToDecimalString(baseMinor + offset) }
+						: line,
+				);
+				const distance = Math.abs(totalOf(candidate) - targetMinor);
+				if (distance === 0) return candidate;
+				if (distance < bestDistance) {
+					best = candidate;
+					bestDistance = distance;
+				}
+			}
+		}
+	}
+	return best;
 }
 
 /** Charge rows worth a line on the document (zero-value rows add noise). */

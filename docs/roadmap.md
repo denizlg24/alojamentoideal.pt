@@ -289,8 +289,13 @@ milestone and delete it here.
 - ⬜ **Invoicing enablement decision.** The admin UI over the invoicing
   endpoints shipped with M7, but issuance stays gated by
   `HOSTKIT_INVOICING_ENABLED`. Before enabling: verify the certified product
-  ids (AL/TMT/CF/SAL/EXTRAS) match the production Hostkit invoicing account,
-  confirm Hostkit accepts negative discount lines, and decide the issuance
+  ids (AL/TMT/CF/SAL/EXTRAS) match the production Hostkit invoicing account
+  (Hostkit creates unknown ids on the fly). A provider VAT row is never sent
+  as a line: Hostkit applies 6% itself on the AL line, so
+  `buildChargeInvoiceLines` folds the VAT row's amount into the AL line.
+  Confirm on a real order (e.g. AI-2026-F3255B81) that its VAT row is either a
+  `vat`/`iva` fee subtype or a Hostify `tax` line named VAT/IVA (the name rule
+  in `isVatCharge`), confirm Hostkit accepts negative discount lines, and decide the issuance
   moment (manual via the dashboard vs automatic post-confirmation). Guest data
   retention/purge rules still pending (`purge_after` is stored but nothing
   purges yet).

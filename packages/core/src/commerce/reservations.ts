@@ -190,9 +190,11 @@ export function buildCreateReservationInput(
 		(charge) => charge.kind === "accommodation",
 		(charge) => charge.grossMinor,
 	);
+	// Only the municipal tourist tax is a tax on top of the price; VAT (IVA) on
+	// the other rows is already inside `base_price`/`total_price`.
 	const taxMinor = sumCharges(
 		charges,
-		() => true,
+		(charge) => charge.kind === "tax",
 		(charge) => charge.taxMinor,
 	);
 

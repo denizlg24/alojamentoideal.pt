@@ -28,13 +28,21 @@ export interface OrderGuestProgress {
 
 /** A single priced line on an order item. Owner-only (price breakdown). */
 export interface OrderDetailCharge {
+	/**
+	 * Provider fee subtype (`rawPayload.feeSubtype`/`type`), so a VAT row
+	 * (`vat`/`iva`, see `isVatCharge`) can be told apart from a priced fee.
+	 */
+	feeSubtype: string | null;
 	grossMinor: number;
 	kind: string;
 	name: string;
 	position: number;
 	/** Decimal `numeric(12,2)`; kept as a string to preserve precision. */
 	quantity: string;
+	/** Municipal tax for `kind === "tax"` rows, otherwise the VAT included in `grossMinor`. */
 	taxMinor: number;
+	/** VAT rate in basis points (600 = 6%); null when not VAT-rated. */
+	taxRateBasisPoints: number | null;
 }
 
 /** Per-item money. Nested so it can be nulled wholesale for non-owners. */
@@ -42,8 +50,11 @@ export interface OrderItemPricing {
 	currency: string;
 	discountMinor: number;
 	subtotalMinor: number;
+	/** Municipal tourist tax charged on top of the stay. */
 	taxMinor: number;
 	totalMinor: number;
+	/** VAT (IVA) already included in `totalMinor`; never added again. */
+	vatMinor: number;
 }
 
 /**
@@ -103,8 +114,11 @@ export interface OrderDetailPricing {
 	currency: string;
 	discountMinor: number;
 	subtotalMinor: number;
+	/** Municipal tourist tax charged on top of the stay. */
 	taxMinor: number;
 	totalMinor: number;
+	/** VAT (IVA) already included in `totalMinor`; never added again. */
+	vatMinor: number;
 }
 
 /** Tax/billing contact snapshot. Owner-only. */

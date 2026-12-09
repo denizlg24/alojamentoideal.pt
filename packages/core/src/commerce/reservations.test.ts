@@ -19,8 +19,8 @@ import {
 
 const baseInput: BuildReservationInput = {
 	charges: [
-		{ grossMinor: 30_000, kind: "accommodation", taxMinor: 0 },
-		{ grossMinor: 5_000, kind: "fee", taxMinor: 0 },
+		{ grossMinor: 30_000, kind: "accommodation", taxMinor: 1_698 },
+		{ grossMinor: 5_000, kind: "fee", taxMinor: 283 },
 		{ grossMinor: 2_300, kind: "tax", taxMinor: 2_300 },
 	],
 	chargeDate: "2026-06-25",
