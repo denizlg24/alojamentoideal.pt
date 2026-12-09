@@ -1,6 +1,6 @@
 import {
 	isMunicipalTaxFeeSubtype,
-	isVatFeeSubtype,
+	isVatCharge,
 	normalizeFeeSubtype,
 } from "../commerce/fee-subtypes";
 import { countryAlpha3 } from "../compliance/country-codes";
@@ -91,14 +91,12 @@ export function resolveInvoiceCustomer(
 
 /**
  * True for a charge row that is VAT (IVA) itself: a provider line whose fee
- * subtype is `vat`/`iva`. Classified by subtype only, never by display name.
- * Such a row is stored as a `fee` (or a `discount` when negative).
+ * subtype is `vat`/`iva`, or a Hostify `tax` row named as VAT (Hostify has no
+ * VAT fee type, so a VAT fee arrives as `fee_type: "tax"`). See
+ * {@link isVatCharge}.
  */
 export function isVatChargeRow(charge: InvoiceChargeRow): boolean {
-	return (
-		(charge.kind === "fee" || charge.kind === "discount") &&
-		isVatFeeSubtype(charge.feeSubtype)
-	);
+	return isVatCharge(charge);
 }
 
 /**

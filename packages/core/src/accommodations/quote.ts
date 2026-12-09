@@ -1,3 +1,4 @@
+import { isVatCharge } from "../commerce/fee-subtypes";
 import type {
 	HostifyClient,
 	HostifyListingPrice,
@@ -50,7 +51,11 @@ export interface AccommodationQuoteResult {
 	nights: number;
 	pets: number;
 	symbol: string | null;
-	/** Sum of every `type === "tax"` line (city tax, tourist tax). */
+	/**
+	 * Sum of the municipal tax lines (`type === "tax"`: city tax, tourist tax).
+	 * A tax line that is VAT itself (named VAT/IVA) is left out: it is part of
+	 * the VAT-inclusive price, not the municipal tax.
+	 */
 	taxTotal: number;
 	total: number;
 	/** VAT already baked into the line totals; for display only, not added again. */
@@ -109,10 +114,10 @@ export class AccommodationQuoteService {
 		});
 		const price = response.price;
 		const fees = buildFeeLines(price, input.dates.nights);
-		const taxTotal = sumLines(fees, isTaxLine);
+		const taxTotal = sumLines(fees, isMunicipalTaxLine);
 		const providerTaxTotal = roundMoney(
 			(price.fees ?? [])
-				.filter((fee) => fee.fee_type === "tax")
+				.filter(isMunicipalTaxFee)
 				.reduce((sum, fee) => sum + (fee.total ?? 0), 0),
 		);
 		// Hostify's `total` still includes the uncapped tax; take the waived part off.
@@ -231,7 +236,20 @@ export const MUNICIPAL_TAX_MAX_NIGHTS = 7;
 function isUncappedNightlyTax(fee: HostifyListingPriceFee): boolean {
 	const basis = `${fee.fee_charge_type ?? ""} ${fee.charge_type_label ?? ""}`;
 	return (
-		fee.fee_type === "tax" && (fee.cap_length ?? 0) <= 0 && /night/i.test(basis)
+		isMunicipalTaxFee(fee) && (fee.cap_length ?? 0) <= 0 && /night/i.test(basis)
+	);
+}
+
+/**
+ * Hostify `fee_type: "tax"` lines are the municipal tourist tax, except one
+ * named as VAT (IVA): Hostify has no VAT fee type, so a VAT fee arrives as a
+ * `tax` line too. That one is neither capped at
+ * {@link MUNICIPAL_TAX_MAX_NIGHTS} nor counted as municipal tax.
+ */
+function isMunicipalTaxFee(fee: HostifyListingPriceFee): boolean {
+	return (
+		fee.fee_type === "tax" &&
+		!isVatCharge({ feeSubtype: "tax", kind: "tax", name: fee.fee_name })
 	);
 }
 
@@ -253,8 +271,11 @@ function capNightlyTax(
 	};
 }
 
-function isTaxLine(line: AccommodationQuoteFee): boolean {
-	return line.type === "tax";
+function isMunicipalTaxLine(line: AccommodationQuoteFee): boolean {
+	return (
+		line.type === "tax" &&
+		!isVatCharge({ feeSubtype: line.type, kind: "tax", name: line.name })
+	);
 }
 
 /**

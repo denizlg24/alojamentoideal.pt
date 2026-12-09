@@ -10,6 +10,7 @@ import {
 	providerBooking as providerBookingTable,
 } from "@workspace/db";
 import { and, asc, eq } from "@workspace/db/query";
+import { feeSubtypeFromRawPayload } from "../commerce/fee-subtypes";
 import type { HostkitClient } from "../integrations/hostkit";
 import { redactHostkitText } from "../integrations/hostkit";
 import { InvoicingError } from "./errors";
@@ -931,13 +932,6 @@ export class InvoicingService {
 
 function stringOrNull(value: unknown): string | null {
 	return typeof value === "string" && value.trim() ? value : null;
-}
-
-function feeSubtypeFromRawPayload(
-	payload: Record<string, unknown> | null,
-): string | null {
-	const value = payload?.feeSubtype ?? payload?.type;
-	return typeof value === "string" && value.trim() ? value.trim() : null;
 }
 
 function isFilledInvoiceLine(line: EditableInvoiceLine): boolean {

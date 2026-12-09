@@ -193,18 +193,82 @@ describe("buildInvoiceLine", () => {
 		expect(line.price).toBe("-3.00");
 	});
 
-	it("does not treat a municipal tax row named VAT as the VAT row", () => {
+	it("sends a Hostify tax row named VAT as the IVA tax line, not TMT", () => {
+		// Hostify has no VAT fee type: a VAT fee arrives as fee_type "tax" and
+		// is stored as a `tax` row with the whole amount in taxMinor.
+		const charge = {
+			feeSubtype: "tax",
+			grossMinor: 1272,
+			kind: "tax",
+			name: "VAT",
+			netMinor: 0,
+			taxMinor: 1272,
+			taxRateBasisPoints: null,
+		};
+		expect(isVatChargeRow(charge)).toBe(true);
+		expect(buildInvoiceLine(charge)).toEqual({
+			customDescription: "VAT",
+			discount: 0,
+			price: "12.72",
+			productId: "IVA",
+			quantity: 1,
+			reasonCode: "M99",
+			type: "I",
+			vat: 0,
+		});
+	});
+
+	it.each([
+		"IVA",
+		"IVA 6%",
+		"Value Added Tax",
+		"Imposto sobre o Valor Acrescentado",
+	])("recognises a tax row named %p as VAT", (name) => {
+		const line = buildInvoiceLine({
+			feeSubtype: "tax",
+			grossMinor: 500,
+			kind: "tax",
+			name,
+			netMinor: 0,
+			taxMinor: 500,
+			taxRateBasisPoints: null,
+		});
+		expect(line.productId).toBe("IVA");
+	});
+
+	it.each([
+		"City Tax",
+		"Touristic tax",
+		"Taxa Municipal Turística",
+		"Tourist tax (VAT exempt)",
+		"Private",
+	])("keeps a tax row named %p on TMT", (name) => {
 		const line = buildInvoiceLine({
 			feeSubtype: "tax",
 			grossMinor: 800,
 			kind: "tax",
-			name: "VAT",
+			name,
 			netMinor: 0,
 			taxMinor: 800,
 			taxRateBasisPoints: null,
 		});
 		expect(line.productId).toBe("TMT");
 		expect(line.type).toBe("I");
+		expect(line.price).toBe("8.00");
+	});
+
+	it("does not classify a priced fee as VAT by its name", () => {
+		const line = buildInvoiceLine({
+			feeSubtype: "fee",
+			grossMinor: 1060,
+			kind: "fee",
+			name: "Late check-in (IVA incluído)",
+			netMinor: 1000,
+			taxMinor: 60,
+			taxRateBasisPoints: 600,
+		});
+		expect(line.productId).toBe("EXTRAS");
+		expect(line.vat).toBe(6);
 	});
 
 	it("maps cleaning fees by subtype", () => {
