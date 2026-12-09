@@ -56,6 +56,7 @@ const PRODUCT_PRESETS = [
 	{ id: "AL", label: "Accommodation" },
 	{ id: "CF", label: "Cleaning" },
 	{ id: "TMT", label: "Tourist tax" },
+	{ id: "IVA", label: "VAT (IVA)" },
 	{ id: "PA", label: "Breakfast" },
 	{ id: "SAL", label: "Service fee" },
 	{ id: "EXTRAS", label: "Extras" },
