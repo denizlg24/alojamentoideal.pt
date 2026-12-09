@@ -1,11 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import type { AppliedDiscountSnapshot } from "@workspace/db";
 import {
+	buildChargeInvoiceLines,
 	buildInvoiceLine,
 	editableInvoiceLinesTotalMinor,
 	toEditableInvoiceLine,
 } from "../invoicing/invoices";
-import { buildDiscountChargeRow, buildDraftOrderRows } from "./orders";
+import {
+	buildAccommodationItemCharges,
+	buildDiscountChargeRow,
+	buildDraftOrderRows,
+	stayDiscountVatRateBasisPoints,
+} from "./orders";
 import type {
 	DraftOrderContactInput,
 	ListingDisplaySnapshot,
@@ -14,8 +20,11 @@ import type {
 import {
 	ACCOMMODATION_VAT_RATE_BASIS_POINTS,
 	chargeVatRateBasisPoints,
+	compareProviderVat,
+	inclusiveNetMinor,
 	inclusiveVatMinor,
 	sumChargeVatMinor,
+	vatInclusiveGrossMinor,
 } from "./vat";
 
 describe("inclusiveVatMinor", () => {
@@ -36,6 +45,30 @@ describe("inclusiveVatMinor", () => {
 	});
 });
 
+describe("inclusiveNetMinor", () => {
+	test("picks the net that rebuilds the gross whenever one exists", () => {
+		let unreachable = 0;
+		for (let gross = 1; gross < 100_000; gross += 1) {
+			const net = inclusiveNetMinor(gross, 600);
+			const rebuilt = vatInclusiveGrossMinor(net, 600);
+			const reachable = [net - 1, net, net + 1].some(
+				(candidate) => vatInclusiveGrossMinor(candidate, 600) === gross,
+			);
+			if (reachable) {
+				expect(rebuilt).toBe(gross);
+			} else {
+				unreachable += 1;
+				// round(net * 1.06) skips this cent: closest net, one cent off.
+				expect(Math.abs(rebuilt - gross)).toBe(1);
+			}
+			expect(net + inclusiveVatMinor(gross, 600)).toBe(gross);
+			expect(inclusiveNetMinor(-gross, 600)).toBe(-net);
+		}
+		// About 0.06 / 1.06 of cent amounts have no exact 6% net.
+		expect(unreachable).toBe(5660);
+	});
+});
+
 describe("chargeVatRateBasisPoints", () => {
 	test("applies the reduced lodging rate to stay charges", () => {
 		expect(chargeVatRateBasisPoints("accommodation", "accommodation")).toBe(
@@ -43,6 +76,23 @@ describe("chargeVatRateBasisPoints", () => {
 		);
 		expect(chargeVatRateBasisPoints("accommodation", "fee")).toBe(600);
 		expect(chargeVatRateBasisPoints("accommodation", "discount")).toBe(600);
+	});
+
+	test("leaves tourist-tax fee subtypes outside VAT", () => {
+		for (const subtype of [
+			"city_tax",
+			"City Tax",
+			"municipal-tax",
+			"tourist_tax",
+			"touristic_tax",
+		]) {
+			expect(
+				chargeVatRateBasisPoints("accommodation", "fee", subtype),
+			).toBeNull();
+		}
+		expect(chargeVatRateBasisPoints("accommodation", "fee", "cleaning")).toBe(
+			600,
+		);
 	});
 
 	test("leaves the municipal tax and activities outside VAT", () => {
@@ -151,6 +201,223 @@ describe("stay order with VAT and municipal tax", () => {
 		expect(rows.item.vatMinor).toBe(2283);
 	});
 });
+
+describe("invoice lines add up to what the guest paid", () => {
+	test("absorbs the cent a 6% line cannot reach (50.08 stay)", () => {
+		// No net rebuilds 50.08 at 6%: 47.24 -> 50.07, 47.25 -> 50.09.
+		expect(vatInclusiveGrossMinor(inclusiveNetMinor(5008, 600), 600)).not.toBe(
+			5008,
+		);
+		const input = source();
+		input.quote.feeLines = [
+			{ ...stayLine(), totalMinor: 5008 },
+			cleaningLine(),
+			cityTaxLine(),
+		];
+		const rows = buildDraftOrderRows(input, contact());
+		const charges = rows.charges.map((charge) => ({
+			...charge,
+			feeSubtype: null,
+		}));
+
+		const naive = editableInvoiceLinesTotalMinor(
+			charges.map(buildInvoiceLine).map(toEditableInvoiceLine),
+		);
+		expect(naive).not.toBe(5008 + 5000 + 2800);
+
+		const lines = buildChargeInvoiceLines(charges);
+		expect(
+			editableInvoiceLinesTotalMinor(lines.map(toEditableInvoiceLine)),
+		).toBe(5008 + 5000 + 2800);
+	});
+
+	test("matches the gross total across a sweep of stay prices", () => {
+		for (let stay = 10_000; stay < 12_000; stay += 1) {
+			const input = source();
+			input.quote.feeLines = [
+				{ ...stayLine(), totalMinor: stay },
+				cleaningLine(),
+				cityTaxLine(),
+			];
+			const rows = buildDraftOrderRows(input, contact());
+			const { charges } = buildAccommodationItemCharges(rows, promotion(), 999);
+			const gross = charges.reduce((sum, charge) => sum + charge.grossMinor, 0);
+			const lines = buildChargeInvoiceLines(
+				charges.map((charge) => ({ ...charge, feeSubtype: null })),
+			);
+			expect(
+				editableInvoiceLinesTotalMinor(lines.map(toEditableInvoiceLine)),
+			).toBe(gross);
+		}
+	});
+});
+
+describe("negative and tourist-tax fee lines", () => {
+	test("a negative fee carries negative VAT, like a discount", () => {
+		const input = source();
+		input.quote.feeLines = [
+			stayLine(),
+			{
+				...cleaningLine(),
+				name: "Long stay credit",
+				totalMinor: -1000,
+				type: "credit",
+			},
+		];
+		const rows = buildDraftOrderRows(input, contact());
+
+		expect(rows.charges[1]).toMatchObject({
+			grossMinor: -1000,
+			kind: "fee",
+			netMinor: -943,
+			taxMinor: -57,
+			taxRateBasisPoints: 600,
+		});
+		// Allowed by order_item_charges_tax_minor_sign_check: tax may only be
+		// negative on a negative row.
+		for (const charge of rows.charges) {
+			expect(charge.taxMinor >= 0 || charge.grossMinor < 0).toBe(true);
+		}
+		expect(rows.item.vatMinor).toBe(2547 - 57);
+	});
+
+	test("a fee row holding the tourist tax gets no VAT", () => {
+		const input = source();
+		input.quote.feeLines = [
+			stayLine(),
+			{
+				...cleaningLine(),
+				name: "Tourist tax",
+				totalMinor: 1400,
+				type: "City Tax",
+			},
+		];
+		const rows = buildDraftOrderRows(input, contact());
+
+		expect(rows.charges[1]).toMatchObject({
+			kind: "fee",
+			netMinor: 1400,
+			taxMinor: 0,
+			taxRateBasisPoints: null,
+		});
+		const [, touristTax] = rows.charges;
+		if (!touristTax) {
+			throw new Error("expected a tourist tax row");
+		}
+		expect(
+			buildInvoiceLine({ ...touristTax, feeSubtype: "City Tax" }),
+		).toMatchObject({ productId: "TMT", reasonCode: "M99", vat: 0 });
+	});
+});
+
+describe("provider-supplied inclusive tax", () => {
+	test("records whether it agrees with the statutory figure", () => {
+		expect(compareProviderVat(45_000, 2547, 600)).toEqual({
+			matches: true,
+			providerVatMinor: 2547,
+			statutoryVatMinor: 2547,
+		});
+		expect(compareProviderVat(45_000, 2548, 600).matches).toBe(true);
+		expect(compareProviderVat(45_000, 2000, 600).matches).toBe(false);
+
+		const input = source();
+		input.quote.feeLines = [{ ...stayLine(), inclusiveTaxMinor: 2000 }];
+		const rows = buildDraftOrderRows(input, contact());
+		expect(rows.charges[0]?.rawPayload).toMatchObject({
+			vatCheck: {
+				matches: false,
+				providerVatMinor: 2000,
+				statutoryVatMinor: 2547,
+			},
+		});
+	});
+
+	test("a coupon on such a stay carries no statutory VAT", () => {
+		const input = source();
+		input.quote.feeLines = [
+			{ ...stayLine(), inclusiveTaxMinor: 2000 },
+			cleaningLine(),
+			cityTaxLine(),
+		];
+		const rows = buildDraftOrderRows(input, contact());
+		expect(stayDiscountVatRateBasisPoints(rows.charges)).toBeNull();
+
+		const { charges, vatMinor } = buildAccommodationItemCharges(
+			rows,
+			promotion(),
+			4500,
+		);
+		expect(charges.at(-1)).toMatchObject({
+			grossMinor: -4500,
+			kind: "discount",
+			netMinor: -4500,
+			taxMinor: 0,
+			taxRateBasisPoints: null,
+		});
+		expect(vatMinor).toBe(2000 + 283);
+	});
+});
+
+describe("buildAccommodationItemCharges", () => {
+	test("nets the coupon VAT at the stay's rate into the item VAT", () => {
+		const rows = buildDraftOrderRows(source(), contact());
+		expect(stayDiscountVatRateBasisPoints(rows.charges)).toBe(600);
+
+		const { charges, vatMinor } = buildAccommodationItemCharges(
+			rows,
+			promotion(),
+			4500,
+		);
+		expect(charges).toHaveLength(4);
+		expect(charges.at(-1)).toMatchObject({ position: 4, taxMinor: -255 });
+		expect(vatMinor).toBe(2575);
+	});
+
+	test("leaves the rows alone without a coupon allocation", () => {
+		const rows = buildDraftOrderRows(source(), contact());
+		expect(buildAccommodationItemCharges(rows, promotion(), 0)).toEqual({
+			charges: rows.charges,
+			vatMinor: 2830,
+		});
+		expect(buildAccommodationItemCharges(rows, null, 4500).vatMinor).toBe(2830);
+	});
+
+	test("never stores negative item VAT", () => {
+		const input = source();
+		input.quote.feeLines = [{ ...stayLine(), totalMinor: 1000 }];
+		const rows = buildDraftOrderRows(input, contact());
+		const fakeRows = {
+			...rows,
+			charges: rows.charges.map((charge) => ({ ...charge, taxMinor: 0 })),
+		};
+		const { vatMinor } = buildAccommodationItemCharges(
+			fakeRows,
+			promotion(),
+			900,
+		);
+		expect(vatMinor).toBe(0);
+	});
+});
+
+function feeLineAt(index: number) {
+	const line = quoteSnapshot().feeLines[index];
+	if (!line) {
+		throw new Error(`fixture has no fee line ${index}`);
+	}
+	return { ...line };
+}
+
+function stayLine() {
+	return feeLineAt(0);
+}
+
+function cleaningLine() {
+	return feeLineAt(1);
+}
+
+function cityTaxLine() {
+	return feeLineAt(2);
+}
 
 function source() {
 	return {

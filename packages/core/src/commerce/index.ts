@@ -3,6 +3,7 @@ export * from "./connected-account-transfers";
 export * from "./conversations";
 export * from "./discount-scope";
 export * from "./errors";
+export * from "./fee-subtypes";
 export * from "./idempotency";
 export * from "./money";
 export * from "./order-access";

@@ -54,7 +54,7 @@ import {
 import { ACTIVITY_PROVIDER } from "../activities/config";
 import { nextGuestInfoReminderAt } from "../compliance/guest-reminder";
 import type { RefundRequest, RefundResult } from "../integrations/stripe";
-import { trackEvent } from "../observability";
+import { logger, trackEvent } from "../observability";
 import {
 	type ConversationMessageDto,
 	type ConversationSummary,
@@ -115,9 +115,11 @@ import {
 } from "./order-guests";
 import {
 	allocateDiscountByBase,
+	buildAccommodationItemCharges,
 	buildActivityDraftOrderRows,
 	buildDiscountChargeRow,
 	buildDraftOrderRows,
+	type DraftOrderChargeRow,
 	generatePublicOrderReference,
 } from "./orders";
 import {
@@ -177,7 +179,35 @@ import type {
 	NormalizedActivityQuoteSnapshot,
 	QuoteValidationStatus,
 } from "./types";
-import { chargeVatRateBasisPoints, sumChargeVatMinor } from "./vat";
+
+/**
+ * Warns when a provider-reported inclusive tax disagrees with the statutory
+ * IVA on the same charge (see `compareProviderVat`). The provider figure is
+ * still the one stored; the warning lets operators catch the mismatch.
+ */
+function logProviderVatMismatches(
+	listingExternalId: string,
+	charges: readonly DraftOrderChargeRow[],
+): void {
+	for (const charge of charges) {
+		const check = charge.rawPayload?.vatCheck as
+			| {
+					matches?: boolean;
+					providerVatMinor?: number;
+					statutoryVatMinor?: number;
+			  }
+			| undefined;
+		if (check && check.matches === false) {
+			logger.warn("Provider inclusive tax differs from statutory VAT", {
+				chargeName: charge.name,
+				grossMinor: charge.grossMinor,
+				listingExternalId,
+				providerVatMinor: check.providerVatMinor,
+				statutoryVatMinor: check.statutoryVatMinor,
+			});
+		}
+	}
+}
 
 const CART_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const CHECKOUT_TTL_MS = 30 * 60 * 1000;
@@ -5187,21 +5217,12 @@ export class CommerceService {
 
 			const rows = buildDraftOrderRows(source, input.contact);
 			const orderItemId = crypto.randomUUID();
-			const charges =
-				discount && itemDiscountMinor > 0
-					? [
-							...rows.charges,
-							buildDiscountChargeRow(
-								discount,
-								itemDiscountMinor,
-								rows.charges.length + 1,
-								chargeVatRateBasisPoints("accommodation", "discount"),
-							),
-						]
-					: rows.charges;
-			// VAT follows what is actually charged, so the coupon's negative VAT
-			// is netted out of the stay's VAT.
-			const itemVatMinor = Math.max(0, sumChargeVatMinor(charges));
+			const { charges, vatMinor: itemVatMinor } = buildAccommodationItemCharges(
+				rows,
+				discount,
+				itemDiscountMinor,
+			);
+			logProviderVatMismatches(source.quote.listingExternalId, charges);
 			orderVatMinor += itemVatMinor;
 
 			await tx.insert(orderItemTable).values({

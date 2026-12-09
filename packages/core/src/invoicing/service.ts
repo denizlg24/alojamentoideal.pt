@@ -14,8 +14,8 @@ import type { HostkitClient } from "../integrations/hostkit";
 import { redactHostkitText } from "../integrations/hostkit";
 import { InvoicingError } from "./errors";
 import {
+	buildChargeInvoiceLines,
 	buildInvoiceCustomerDraft,
-	buildInvoiceLine,
 	type EditableInvoiceLine,
 	editableInvoiceLinesTotalMinor,
 	editableInvoiceLineToDraft,
@@ -23,8 +23,8 @@ import {
 	type InvoiceCustomerDraft,
 	type InvoiceLineDraft,
 	invoiceableCharges,
-	minorToDecimalString,
 	type ResolvedInvoiceCustomer,
+	reconcileInvoiceLinesTotal,
 	resolveDraftInvoiceCustomer,
 	resolveInvoiceCustomer,
 	toEditableInvoiceLine,
@@ -205,7 +205,7 @@ export class InvoicingService {
 			customer: customerResult.customer,
 			hostifyListingId: item.hostifyListingId,
 			invoiceType: input.invoiceType ?? "FR",
-			lines: charges.map(buildInvoiceLine),
+			lines: buildChargeInvoiceLines(charges),
 			order,
 			orderItemId: item.id,
 			reservationCode,
@@ -236,7 +236,7 @@ export class InvoicingService {
 				(await this.#resolveHostkitClient(item.hostifyListingId)) !== null,
 			invoiceType: "FR",
 			itemTitle: item.title,
-			lines: charges.map(buildInvoiceLine).map(toEditableInvoiceLine),
+			lines: buildChargeInvoiceLines(charges).map(toEditableInvoiceLine),
 			orderItemId: item.id,
 			reservationCode,
 		};
@@ -1049,39 +1049,5 @@ function scaleInvoiceLines(
 		...line,
 		price: (Number(line.price) * ratio).toFixed(2),
 	}));
-	const editable = scaled.map(toEditableInvoiceLine);
-	let total = editableInvoiceLinesTotalMinor(editable);
-	if (total === targetMinor) return scaled;
-
-	// Correct ordinary cent-rounding drift on the last non-zero line. VAT can
-	// make some gross cent totals unreachable; in that case retain the closest
-	// certified line total and record that actual amount locally.
-	let index = -1;
-	for (let lineIndex = scaled.length - 1; lineIndex >= 0; lineIndex -= 1) {
-		if (Number(scaled[lineIndex]?.price) !== 0) {
-			index = lineIndex;
-			break;
-		}
-	}
-	if (index < 0) return scaled;
-	const baseMinor = Math.round(Number(scaled[index]?.price ?? 0) * 100);
-	let best = scaled;
-	let bestDistance = Math.abs(total - targetMinor);
-	for (let offset = -200; offset <= 200; offset += 1) {
-		const candidate = scaled.map((line, lineIndex) =>
-			lineIndex === index
-				? { ...line, price: minorToDecimalString(baseMinor + offset) }
-				: line,
-		);
-		total = editableInvoiceLinesTotalMinor(
-			candidate.map(toEditableInvoiceLine),
-		);
-		const distance = Math.abs(total - targetMinor);
-		if (distance < bestDistance) {
-			best = candidate;
-			bestDistance = distance;
-		}
-		if (distance === 0) return candidate;
-	}
-	return best;
+	return reconcileInvoiceLinesTotal(scaled, targetMinor);
 }

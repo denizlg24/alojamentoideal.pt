@@ -1,3 +1,7 @@
+import {
+	isMunicipalTaxFeeSubtype,
+	normalizeFeeSubtype,
+} from "../commerce/fee-subtypes";
 import { countryAlpha3 } from "../compliance/country-codes";
 import type { HostkitAddInvoiceLineInput } from "../integrations/hostkit";
 
@@ -102,6 +106,9 @@ function chargeProduct(charge: InvoiceChargeRow): {
 	}
 
 	if (charge.kind === "fee") {
+		if (isMunicipalTaxFeeSubtype(charge.feeSubtype)) {
+			return { productId: "TMT", type: "I" };
+		}
 		switch (normalizeFeeSubtype(charge.feeSubtype)) {
 			case "cleaning":
 			case "cleaning_fee":
@@ -109,12 +116,6 @@ function chargeProduct(charge: InvoiceChargeRow): {
 			case "breakfast":
 			case "breakfast_fee":
 				return { productId: "PA", type: "P" };
-			case "city_tax":
-			case "municipal_tax":
-			case "tax":
-			case "tourist_tax":
-			case "touristic_tax":
-				return { productId: "TMT", type: "I" };
 			case "administrative":
 			case "administrative_fee":
 			case "booking_fee":
@@ -133,15 +134,6 @@ function chargeProduct(charge: InvoiceChargeRow): {
 	}
 
 	return { productId: "EXTRAS", type: "S" };
-}
-
-function normalizeFeeSubtype(value: string | null): string | null {
-	const normalized =
-		value
-			?.trim()
-			.toLowerCase()
-			.replace(/[\s-]+/g, "_") ?? "";
-	return normalized || null;
 }
 
 /** Formats a minor-unit amount as the decimal string Hostkit expects. */
@@ -200,6 +192,69 @@ export function buildInvoiceLine(charge: InvoiceChargeRow): InvoiceLineDraft {
 		type,
 		vat,
 	};
+}
+
+/**
+ * Invoice lines for an item's charge rows, reconciled to the rows' gross
+ * total (what the guest paid). Each line is priced at its net and Hostkit adds
+ * VAT back per line, so a gross with no exact 6% net (see
+ * `inclusiveNetMinor`) would leave the document a cent off. Only that
+ * rounding drift is absorbed: the search is limited to a couple of cents so a
+ * real mismatch in the charge rows is never hidden.
+ */
+export function buildChargeInvoiceLines(
+	charges: readonly InvoiceChargeRow[],
+): InvoiceLineDraft[] {
+	const grossTotalMinor = charges.reduce(
+		(sum, charge) => sum + charge.grossMinor,
+		0,
+	);
+	return reconcileInvoiceLinesTotal(
+		charges.map(buildInvoiceLine),
+		grossTotalMinor,
+		CHARGE_LINE_ROUNDING_TOLERANCE_MINOR,
+	);
+}
+
+const CHARGE_LINE_ROUNDING_TOLERANCE_MINOR = 2;
+
+/**
+ * Nudges one line's price so the lines total `targetMinor` as Hostkit computes
+ * it ({@link editableInvoiceLinesTotalMinor}). Lines are tried last to first;
+ * VAT can make some totals unreachable on a given line, in which case the next
+ * one is tried, and the closest total is kept if none reaches the target.
+ */
+export function reconcileInvoiceLinesTotal(
+	lines: InvoiceLineDraft[],
+	targetMinor: number,
+	maxOffsetMinor = 200,
+): InvoiceLineDraft[] {
+	const totalOf = (candidate: InvoiceLineDraft[]) =>
+		editableInvoiceLinesTotalMinor(candidate.map(toEditableInvoiceLine));
+	let best = lines;
+	let bestDistance = Math.abs(totalOf(lines) - targetMinor);
+	if (bestDistance === 0) return lines;
+
+	for (let index = lines.length - 1; index >= 0; index -= 1) {
+		const baseMinor = Math.round(Number(lines[index]?.price ?? 0) * 100);
+		if (baseMinor === 0) continue;
+		for (let step = 1; step <= maxOffsetMinor; step += 1) {
+			for (const offset of [-step, step]) {
+				const candidate = lines.map((line, lineIndex) =>
+					lineIndex === index
+						? { ...line, price: minorToDecimalString(baseMinor + offset) }
+						: line,
+				);
+				const distance = Math.abs(totalOf(candidate) - targetMinor);
+				if (distance === 0) return candidate;
+				if (distance < bestDistance) {
+					best = candidate;
+					bestDistance = distance;
+				}
+			}
+		}
+	}
+	return best;
 }
 
 /** Charge rows worth a line on the document (zero-value rows add noise). */

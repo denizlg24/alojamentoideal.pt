@@ -5961,7 +5961,7 @@
       "checkConstraints": {
         "order_item_charges_tax_minor_sign_check": {
           "name": "order_item_charges_tax_minor_sign_check",
-          "value": "(\"order_item_charges\".\"kind\" = 'discount' and \"order_item_charges\".\"tax_minor\" <= 0) or (\"order_item_charges\".\"kind\" <> 'discount' and \"order_item_charges\".\"tax_minor\" >= 0)"
+          "value": "\"order_item_charges\".\"tax_minor\" >= 0 or \"order_item_charges\".\"gross_minor\" < 0"
         },
         "order_item_charges_kind_check": {
           "name": "order_item_charges_kind_check",

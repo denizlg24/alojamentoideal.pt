@@ -17,16 +17,20 @@
  *   here (their charges keep whatever tax the provider quote carries).
  */
 
+import { isMunicipalTaxFeeSubtype } from "./fee-subtypes";
+
 /** Reduced IVA rate for lodging on mainland Portugal, in basis points. */
 export const ACCOMMODATION_VAT_RATE_BASIS_POINTS = 600;
 
 /**
  * VAT rate, in basis points, for an order charge, or `null` when the charge is
- * outside the scope of VAT (municipal tax) or no VAT rule applies (activities).
+ * outside the scope of VAT (municipal tax, including `fee` rows whose subtype
+ * is the tourist tax) or no VAT rule applies (activities).
  */
 export function chargeVatRateBasisPoints(
 	itemType: string,
 	chargeKind: string,
+	feeSubtype: string | null = null,
 ): number | null {
 	if (itemType !== "accommodation") {
 		return null;
@@ -34,16 +38,62 @@ export function chargeVatRateBasisPoints(
 	switch (chargeKind) {
 		case "accommodation":
 		case "discount":
-		case "fee":
 			return ACCOMMODATION_VAT_RATE_BASIS_POINTS;
+		case "fee":
+			return isMunicipalTaxFeeSubtype(feeSubtype)
+				? null
+				: ACCOMMODATION_VAT_RATE_BASIS_POINTS;
 		default:
 			return null;
 	}
 }
 
 /**
- * VAT contained in a VAT-inclusive gross amount, rounded to the nearest minor
- * unit. The sign follows the gross amount, so a discount yields negative VAT.
+ * VAT-inclusive gross rebuilt from a net amount the way Hostkit totals an
+ * invoice line: `round(net * (1 + rate))`, half away from zero.
+ */
+export function vatInclusiveGrossMinor(
+	netMinor: number,
+	rateBasisPoints: number,
+): number {
+	const absolute = Math.round(
+		(Math.abs(netMinor) * (10_000 + rateBasisPoints)) / 10_000,
+	);
+	return netMinor < 0 && absolute !== 0 ? -absolute : absolute;
+}
+
+/**
+ * Net amount (VAT excluded) of a VAT-inclusive gross. Picks the net that
+ * rebuilds exactly the gross under {@link vatInclusiveGrossMinor}, so an
+ * invoice line priced at this net totals what the guest paid. About 1 in 18
+ * cent amounts has no such net at 6% (`round(net * 1.06)` skips it); those
+ * fall back to the nearest net, and invoice issuance absorbs the cent (see
+ * `reconcileInvoiceLinesTotal`). The sign follows the gross.
+ */
+export function inclusiveNetMinor(
+	grossMinor: number,
+	rateBasisPoints: number,
+): number {
+	if (grossMinor === 0 || rateBasisPoints <= 0) {
+		return grossMinor;
+	}
+	const absolute = Math.abs(grossMinor);
+	const nearest = Math.round((absolute * 10_000) / (10_000 + rateBasisPoints));
+	// Any round-tripping net lies within one cent of the nearest one.
+	let net = nearest;
+	for (const candidate of [nearest, nearest - 1, nearest + 1]) {
+		if (vatInclusiveGrossMinor(candidate, rateBasisPoints) === absolute) {
+			net = candidate;
+			break;
+		}
+	}
+	return grossMinor < 0 && net !== 0 ? -net : net;
+}
+
+/**
+ * VAT contained in a VAT-inclusive gross amount: the gross minus its
+ * {@link inclusiveNetMinor}. The sign follows the gross amount, so a discount
+ * or a negative fee yields negative VAT.
  */
 export function inclusiveVatMinor(
 	grossMinor: number,
@@ -52,10 +102,39 @@ export function inclusiveVatMinor(
 	if (grossMinor === 0 || rateBasisPoints <= 0) {
 		return 0;
 	}
-	const absolute = Math.abs(grossMinor);
-	const net = Math.round((absolute * 10_000) / (10_000 + rateBasisPoints));
-	const vat = absolute - net;
-	return grossMinor < 0 && vat !== 0 ? -vat : vat;
+	return grossMinor - inclusiveNetMinor(grossMinor, rateBasisPoints);
+}
+
+/**
+ * Largest gap, in minor units, tolerated between a provider-reported inclusive
+ * tax and the statutory figure before the charge is flagged as a mismatch.
+ */
+export const PROVIDER_VAT_TOLERANCE_MINOR = 1;
+
+export interface ProviderVatCheck {
+	matches: boolean;
+	providerVatMinor: number;
+	statutoryVatMinor: number;
+}
+
+/**
+ * Compares a provider-reported inclusive tax (Hostify `inclusive_tax`) with
+ * the statutory VAT for the same gross, so a disagreement between the two
+ * sources is recorded instead of one silently overriding the other.
+ */
+export function compareProviderVat(
+	grossMinor: number,
+	providerVatMinor: number,
+	rateBasisPoints: number,
+): ProviderVatCheck {
+	const statutoryVatMinor = inclusiveVatMinor(grossMinor, rateBasisPoints);
+	return {
+		matches:
+			Math.abs(providerVatMinor - statutoryVatMinor) <=
+			PROVIDER_VAT_TOLERANCE_MINOR,
+		providerVatMinor,
+		statutoryVatMinor,
+	};
 }
 
 interface VatChargeLike {

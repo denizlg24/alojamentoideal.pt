@@ -14,7 +14,9 @@ import type {
 } from "./types";
 import {
 	chargeVatRateBasisPoints,
+	compareProviderVat,
 	inclusiveVatMinor,
+	type ProviderVatCheck,
 	sumChargeVatMinor,
 } from "./vat";
 
@@ -143,10 +145,8 @@ function toDraftChargeRow(
 	position: number,
 ): DraftOrderChargeRow {
 	const kind = chargeKind(line);
-	const { netMinor, taxMinor, taxRateBasisPoints } = accommodationChargeTax(
-		line,
-		kind,
-	);
+	const { netMinor, taxMinor, taxRateBasisPoints, vatCheck } =
+		accommodationChargeTax(line, kind);
 	const quantity = line.quantity ?? 1;
 
 	return {
@@ -157,7 +157,9 @@ function toDraftChargeRow(
 		position,
 		providerChargeId: null,
 		quantity: quantity.toFixed(2),
-		rawPayload: chargeRawPayload(line),
+		rawPayload: vatCheck
+			? { ...chargeRawPayload(line), vatCheck }
+			: chargeRawPayload(line),
 		taxMinor,
 		taxRateBasisPoints,
 		unitNetMinor: Math.round(netMinor / Math.max(quantity, 1)),
@@ -167,14 +169,20 @@ function toDraftChargeRow(
 /**
  * Splits one stay charge into net and tax. Municipal tax rows keep the whole
  * charge as tax (outside VAT scope). A provider-supplied inclusive tax is kept
- * as-is; otherwise the statutory IVA rate is carved out of the VAT-inclusive
- * gross (see `./vat`).
+ * as-is but compared with the statutory IVA figure (`vatCheck` in the raw
+ * payload); otherwise the statutory rate is carved out of the VAT-inclusive
+ * gross (see `./vat`). Negative lines carry negative VAT, like discounts.
  */
 function accommodationChargeTax(
 	line: AccommodationQuoteFeeSnapshot,
 	kind: string,
-): { netMinor: number; taxMinor: number; taxRateBasisPoints: number | null } {
-	const rate = chargeVatRateBasisPoints("accommodation", kind);
+): {
+	netMinor: number;
+	taxMinor: number;
+	taxRateBasisPoints: number | null;
+	vatCheck: ProviderVatCheck | null;
+} {
+	const rate = chargeVatRateBasisPoints("accommodation", kind, line.type);
 	const providerTaxMinor = line.inclusiveTaxMinor ?? 0;
 	if (kind === "tax" || rate === null || providerTaxMinor > 0) {
 		const isTaxLine = kind === "tax";
@@ -182,6 +190,10 @@ function accommodationChargeTax(
 			netMinor: feeLineNetMinor(line, isTaxLine),
 			taxMinor: isTaxLine ? line.totalMinor : providerTaxMinor,
 			taxRateBasisPoints: null,
+			vatCheck:
+				!isTaxLine && rate !== null
+					? compareProviderVat(line.totalMinor, providerTaxMinor, rate)
+					: null,
 		};
 	}
 
@@ -190,6 +202,7 @@ function accommodationChargeTax(
 		netMinor: line.totalMinor - vatMinor,
 		taxMinor: vatMinor,
 		taxRateBasisPoints: rate,
+		vatCheck: null,
 	};
 }
 
@@ -201,6 +214,47 @@ function chargeRawPayload(
 		feeSubtype: line.type,
 		type: line.type,
 	};
+}
+
+/**
+ * VAT rate a coupon on a stay carries: the rate of the stay's base-price rows
+ * when they share one statutory rate. Returns null when the stay kept a
+ * provider-supplied inclusive tax (rate unknown), so the discount does not
+ * mix a statutory 6% with the provider's figure.
+ */
+export function stayDiscountVatRateBasisPoints(
+	charges: readonly DraftOrderChargeRow[],
+): number | null {
+	const rates = charges
+		.filter((charge) => charge.kind === "accommodation")
+		.map((charge) => charge.taxRateBasisPoints);
+	const first = rates[0] ?? null;
+	return first !== null && rates.every((rate) => rate === first) ? first : null;
+}
+
+/**
+ * Final charge rows and VAT of one stay order item: the quote's rows plus the
+ * coupon allocation, if any. VAT follows what is actually charged, so the
+ * coupon's negative VAT is netted out of the stay's VAT (never below zero).
+ */
+export function buildAccommodationItemCharges(
+	rows: DraftOrderRows,
+	discount: AppliedDiscountSnapshot | null,
+	itemDiscountMinor: number,
+): { charges: DraftOrderChargeRow[]; vatMinor: number } {
+	const charges =
+		discount && itemDiscountMinor > 0
+			? [
+					...rows.charges,
+					buildDiscountChargeRow(
+						discount,
+						itemDiscountMinor,
+						rows.charges.length + 1,
+						stayDiscountVatRateBasisPoints(rows.charges),
+					),
+				]
+			: rows.charges;
+	return { charges, vatMinor: Math.max(0, sumChargeVatMinor(charges)) };
 }
 
 /**

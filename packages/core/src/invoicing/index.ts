@@ -1,5 +1,6 @@
 export { InvoicingError, type InvoicingErrorCode } from "./errors";
 export {
+	buildChargeInvoiceLines,
 	buildInvoiceCustomerDraft,
 	buildInvoiceLine,
 	chargeVatPercent,
@@ -15,6 +16,7 @@ export {
 	minorToDecimalString,
 	type ResolveCustomerResult,
 	type ResolvedInvoiceCustomer,
+	reconcileInvoiceLinesTotal,
 	resolveDraftInvoiceCustomer,
 	resolveInvoiceCustomer,
 	toEditableInvoiceLine,
