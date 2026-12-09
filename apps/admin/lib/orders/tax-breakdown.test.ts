@@ -116,7 +116,12 @@ describe("itemTaxBreakdown", () => {
 					taxRateBasisPoints: 600,
 				}),
 				municipalTax(),
-				charge({ feeSubtype: "tax", grossMinor: 846, kind: "tax", name: "VAT" }),
+				charge({
+					feeSubtype: "tax",
+					grossMinor: 846,
+					kind: "tax",
+					name: "VAT",
+				}),
 			],
 			pricing: itemPricing({ taxMinor: 2646, vatMinor: 1644 }),
 			type: "accommodation",
@@ -194,9 +199,7 @@ describe("itemTaxBreakdown", () => {
 	test("puts activities outside the accommodation VAT split", () => {
 		expect(
 			itemTaxBreakdown({
-				charges: [
-					charge({ grossMinor: 6000, kind: "activity", name: "Tour" }),
-				],
+				charges: [charge({ grossMinor: 6000, kind: "activity", name: "Tour" })],
 				pricing: itemPricing({
 					subtotalMinor: 6000,
 					taxMinor: 0,
