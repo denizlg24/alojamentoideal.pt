@@ -84,6 +84,11 @@ function mismatch(
  * the VAT is the figure Hostkit puts on the invoice ({@link sumChargeVatMinor}:
  * a provider VAT row is split over the 6% rows, never counted twice). Without
  * charge rows the stored item figures are used as they are.
+ *
+ * The accommodation figure is the stored item total minus the charge-row
+ * municipal tax, while VAT comes from the charge rows. When the stored total
+ * and the charge rows disagree, net + VAT no longer follows the 6% rate; that
+ * case is always reported as a "total" mismatch so it is never silent.
  */
 export function itemTaxBreakdown(item: BreakdownItem): TaxBreakdown | null {
 	const pricing = item.pricing;
