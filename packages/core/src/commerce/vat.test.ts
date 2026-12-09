@@ -6,6 +6,7 @@ import {
 	editableInvoiceLinesTotalMinor,
 	toEditableInvoiceLine,
 } from "../invoicing/invoices";
+import { feeSubtypeFromRawPayload } from "./fee-subtypes";
 import {
 	buildAccommodationItemCharges,
 	buildDiscountChargeRow,
@@ -324,6 +325,95 @@ describe("negative and tourist-tax fee lines", () => {
 	});
 });
 
+describe("Hostkit payload never carries a VAT row", () => {
+	// Mirrors AI-2026-F3255B81: a stay, the municipal tax and a provider VAT
+	// line (Hostify `fee_type: "tax"` named VAT). Hostkit applies the 6% VAT
+	// itself on the AL line, so the VAT row must not be sent as its own line.
+	const vatLine = () => ({ ...cityTaxLine(), name: "VAT", totalMinor: 2700 });
+
+	function stayWithVatRow() {
+		const input = source();
+		input.quote.feeLines = [stayLine(), cityTaxLine(), vatLine()];
+		input.quote.totalMinor = 45_000 + 2800 + 2700;
+		return buildDraftOrderRows(input, contact());
+	}
+
+	function invoiceLines(rows: ReturnType<typeof buildDraftOrderRows>) {
+		return buildChargeInvoiceLines(
+			rows.charges.map((charge) => ({
+				...charge,
+				feeSubtype: feeSubtypeFromRawPayload(charge.rawPayload),
+			})),
+		);
+	}
+
+	test("sends only the housing and municipal tax lines", () => {
+		const lines = invoiceLines(stayWithVatRow());
+
+		expect(lines.map((line) => line.productId)).toEqual(["AL", "TMT"]);
+		expect(lines.some((line) => line.productId === "IVA")).toBe(false);
+		expect(
+			lines.some((line) => /\b(vat|iva)\b/i.test(line.customDescription ?? "")),
+		).toBe(false);
+		// Hostkit's own 6% on the housing line covers the VAT row: 450.00 + 27.00.
+		expect(lines[0]).toMatchObject({ price: "450.00", vat: 6 });
+		// Municipal tax line unchanged: exempt TMT at its gross.
+		expect(lines[1]).toMatchObject({
+			price: "28.00",
+			reasonCode: "M99",
+			type: "I",
+			vat: 0,
+		});
+	});
+
+	test("keeps the customer total and municipal tax unchanged", () => {
+		const rows = stayWithVatRow();
+		const charged = 45_000 + 2800 + 2700;
+
+		expect(rows.item.totalMinor).toBe(charged);
+		expect(rows.item.taxMinor).toBe(2800);
+		// The invoice still adds up to what the guest paid.
+		expect(
+			editableInvoiceLinesTotalMinor(
+				invoiceLines(rows).map(toEditableInvoiceLine),
+			),
+		).toBe(charged);
+	});
+
+	test("housing plus municipal tax without a VAT row is unchanged", () => {
+		const input = source();
+		input.quote.feeLines = [stayLine(), cityTaxLine()];
+		input.quote.totalMinor = 45_000 + 2800;
+		const rows = buildDraftOrderRows(input, contact());
+		const lines = invoiceLines(rows);
+
+		expect(lines).toEqual([
+			expect.objectContaining({ price: "424.53", productId: "AL", vat: 6 }),
+			expect.objectContaining({ price: "28.00", productId: "TMT", vat: 0 }),
+		]);
+		expect(rows.item.totalMinor).toBe(47_800);
+		expect(
+			editableInvoiceLinesTotalMinor(lines.map(toEditableInvoiceLine)),
+		).toBe(47_800);
+	});
+
+	test("folds a VAT fee subtype row into the housing line, not EXTRAS", () => {
+		const input = source();
+		input.quote.feeLines = [
+			stayLine(),
+			cityTaxLine(),
+			{ ...cleaningLine(), name: "IVA", totalMinor: 2700, type: "iva" },
+		];
+		input.quote.totalMinor = 45_000 + 2800 + 2700;
+		const lines = invoiceLines(buildDraftOrderRows(input, contact()));
+
+		expect(lines.map((line) => line.productId)).toEqual(["AL", "TMT"]);
+		expect(
+			editableInvoiceLinesTotalMinor(lines.map(toEditableInvoiceLine)),
+		).toBe(50_500);
+	});
+});
+
 describe("provider VAT rows", () => {
 	test("a Hostify tax line named IVA counts as VAT, not municipal tax", () => {
 		const input = source();
@@ -341,21 +431,10 @@ describe("provider VAT rows", () => {
 		expect(vatRow).toMatchObject({ kind: "tax", taxMinor: 2700 });
 		// Stay VAT carved out (25.47) plus the provider VAT line (27.00).
 		expect(rows.item.vatMinor).toBe(2547 + 2700);
-		expect(buildInvoiceLine({ ...vatRow, feeSubtype: "tax" })).toMatchObject({
-			price: "27.00",
-			productId: "IVA",
-			reasonCode: "M99",
-			type: "I",
-			vat: 0,
-		});
-		const [, cityTax] = rows.charges;
-		if (!cityTax) {
-			throw new Error("expected a city tax row");
-		}
-		expect(buildInvoiceLine({ ...cityTax, feeSubtype: "tax" })).toMatchObject({
-			productId: "TMT",
-			type: "I",
-		});
+		const lines = buildChargeInvoiceLines(
+			rows.charges.map((charge) => ({ ...charge, feeSubtype: "tax" })),
+		);
+		expect(lines.map((line) => line.productId)).toEqual(["AL", "TMT"]);
 	});
 
 	test("a fee row with a VAT subtype counts its whole amount as VAT", () => {

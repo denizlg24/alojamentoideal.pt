@@ -22,7 +22,6 @@ export {
 	resolveDraftInvoiceCustomer,
 	resolveInvoiceCustomer,
 	toEditableInvoiceLine,
-	VAT_PRODUCT_ID,
 } from "./invoices";
 export {
 	type InvoiceRequestFiscalDetails,
