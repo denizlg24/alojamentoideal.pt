@@ -29,6 +29,7 @@ import {
 	resolveDraftInvoiceCustomer,
 	resolveInvoiceCustomer,
 	toEditableInvoiceLine,
+	unplacedVatRowsMinor,
 } from "./invoices";
 
 /**
@@ -198,6 +199,14 @@ export class InvoicingService {
 			throw new InvoicingError(
 				"order_item_not_found",
 				"order item has no charge rows to invoice",
+			);
+		}
+		if (unplacedVatRowsMinor(charges) !== 0) {
+			// The VAT row is never sent as a line, and with no 6% line to fold it
+			// into the document would total less than item.totalMinor.
+			throw new InvoicingError(
+				"vat_row_unplaced",
+				"the item has a provider VAT row but no 6% line to carry it; issue this invoice from the manual form",
 			);
 		}
 		const reservationCode = await this.#loadReservationCode(item.id);

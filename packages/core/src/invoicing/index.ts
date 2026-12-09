@@ -22,6 +22,7 @@ export {
 	resolveDraftInvoiceCustomer,
 	resolveInvoiceCustomer,
 	toEditableInvoiceLine,
+	unplacedVatRowsMinor,
 } from "./invoices";
 export {
 	type InvoiceRequestFiscalDetails,
