@@ -177,6 +177,7 @@ import type {
 	NormalizedActivityQuoteSnapshot,
 	QuoteValidationStatus,
 } from "./types";
+import { chargeVatRateBasisPoints, sumChargeVatMinor } from "./vat";
 
 const CART_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const CHECKOUT_TTL_MS = 30 * 60 * 1000;
@@ -3453,6 +3454,7 @@ export class CommerceService {
 				subtotalMinor: orderTable.subtotalMinor,
 				taxMinor: orderTable.taxMinor,
 				totalMinor: orderTable.totalMinor,
+				vatMinor: orderTable.vatMinor,
 			})
 			.from(orderTable)
 			.where(eq(orderTable.id, orderId))
@@ -3497,6 +3499,7 @@ export class CommerceService {
 				title: orderItemTable.titleSnapshot,
 				totalMinor: orderItemTable.totalMinor,
 				type: orderItemTable.type,
+				vatMinor: orderItemTable.vatMinor,
 			})
 			.from(orderItemTable)
 			.leftJoin(
@@ -3568,6 +3571,7 @@ export class CommerceService {
 					position: orderItemChargeTable.position,
 					quantity: orderItemChargeTable.quantity,
 					taxMinor: orderItemChargeTable.taxMinor,
+					taxRateBasisPoints: orderItemChargeTable.taxRateBasisPoints,
 				})
 				.from(orderItemChargeTable)
 				.where(
@@ -3586,6 +3590,7 @@ export class CommerceService {
 					position: charge.position,
 					quantity: charge.quantity,
 					taxMinor: charge.taxMinor,
+					taxRateBasisPoints: charge.taxRateBasisPoints,
 				});
 				chargesByItem.set(charge.orderItemId, bucket);
 			}
@@ -3633,6 +3638,7 @@ export class CommerceService {
 						subtotalMinor: row.subtotalMinor,
 						taxMinor: row.taxMinor,
 						totalMinor: row.totalMinor,
+						vatMinor: row.vatMinor,
 					}
 				: null,
 			propertyTimezone: row.propertyTimezone,
@@ -3763,6 +3769,7 @@ export class CommerceService {
 						subtotalMinor: orderRow.subtotalMinor,
 						taxMinor: orderRow.taxMinor,
 						totalMinor: orderRow.totalMinor,
+						vatMinor: orderRow.vatMinor,
 					}
 				: null,
 			provisioningSubState: toOrderProvisioningSubState({
@@ -5073,6 +5080,7 @@ export class CommerceService {
 			]),
 		);
 
+		let orderVatMinor = 0;
 		for (const [index, source] of orderSources.entries()) {
 			const itemDiscountMinor = discountAllocations[index] ?? 0;
 
@@ -5187,9 +5195,14 @@ export class CommerceService {
 								discount,
 								itemDiscountMinor,
 								rows.charges.length + 1,
+								chargeVatRateBasisPoints("accommodation", "discount"),
 							),
 						]
 					: rows.charges;
+			// VAT follows what is actually charged, so the coupon's negative VAT
+			// is netted out of the stay's VAT.
+			const itemVatMinor = Math.max(0, sumChargeVatMinor(charges));
+			orderVatMinor += itemVatMinor;
 
 			await tx.insert(orderItemTable).values({
 				catalogSnapshot: rows.item.catalogSnapshot,
@@ -5209,6 +5222,7 @@ export class CommerceService {
 				totalMinor: rows.item.totalMinor - itemDiscountMinor,
 				type: rows.item.type,
 				updatedAt: now,
+				vatMinor: itemVatMinor,
 			});
 
 			await tx.insert(accommodationItemDetailTable).values({
@@ -5279,6 +5293,13 @@ export class CommerceService {
 					})),
 				);
 			}
+		}
+
+		if (orderVatMinor > 0) {
+			await tx
+				.update(orderTable)
+				.set({ vatMinor: orderVatMinor })
+				.where(eq(orderTable.id, orderId));
 		}
 
 		await tx

@@ -20,3 +20,4 @@ export * from "./stay-overlap";
 export * from "./totals";
 export * from "./types";
 export * from "./user-orders";
+export * from "./vat";

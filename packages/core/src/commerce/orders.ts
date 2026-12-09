@@ -12,6 +12,11 @@ import type {
 	NormalizedAccommodationQuoteSnapshot,
 	NormalizedActivityQuoteSnapshot,
 } from "./types";
+import {
+	chargeVatRateBasisPoints,
+	inclusiveVatMinor,
+	sumChargeVatMinor,
+} from "./vat";
 
 export interface DraftOrderItemSource {
 	cartItemId: string;
@@ -38,10 +43,13 @@ export interface DraftOrderItemRow {
 	sourceCartItemId: string;
 	status: "draft";
 	subtotalMinor: number;
+	/** Municipal tourist tax on top of the stay. */
 	taxMinor: number;
 	titleSnapshot: string;
 	totalMinor: number;
 	type: "accommodation";
+	/** VAT (IVA) included in `totalMinor`, summed from the charge rows. */
+	vatMinor: number;
 }
 
 export interface DraftAccommodationDetailRow {
@@ -79,11 +87,12 @@ export function buildDraftOrderRows(
 	contact: DraftOrderContactInput,
 ): DraftOrderRows {
 	const quote = source.quote;
+	const charges = quote.feeLines.map((line, index) =>
+		toDraftChargeRow(line, index + 1),
+	);
 
 	return {
-		charges: quote.feeLines.map((line, index) =>
-			toDraftChargeRow(line, index + 1),
-		),
+		charges,
 		contact,
 		detail: {
 			adults: quote.adults,
@@ -114,6 +123,7 @@ export function buildDraftOrderRows(
 			titleSnapshot: source.snapshot.title,
 			totalMinor: quote.totalMinor,
 			type: "accommodation",
+			vatMinor: sumChargeVatMinor(charges),
 		},
 	};
 }
@@ -133,9 +143,10 @@ function toDraftChargeRow(
 	position: number,
 ): DraftOrderChargeRow {
 	const kind = chargeKind(line);
-	const isTaxLine = kind === "tax";
-	const taxMinor = isTaxLine ? line.totalMinor : (line.inclusiveTaxMinor ?? 0);
-	const netMinor = feeLineNetMinor(line, isTaxLine);
+	const { netMinor, taxMinor, taxRateBasisPoints } = accommodationChargeTax(
+		line,
+		kind,
+	);
 	const quantity = line.quantity ?? 1;
 
 	return {
@@ -148,8 +159,37 @@ function toDraftChargeRow(
 		quantity: quantity.toFixed(2),
 		rawPayload: chargeRawPayload(line),
 		taxMinor,
-		taxRateBasisPoints: null,
+		taxRateBasisPoints,
 		unitNetMinor: Math.round(netMinor / Math.max(quantity, 1)),
+	};
+}
+
+/**
+ * Splits one stay charge into net and tax. Municipal tax rows keep the whole
+ * charge as tax (outside VAT scope). A provider-supplied inclusive tax is kept
+ * as-is; otherwise the statutory IVA rate is carved out of the VAT-inclusive
+ * gross (see `./vat`).
+ */
+function accommodationChargeTax(
+	line: AccommodationQuoteFeeSnapshot,
+	kind: string,
+): { netMinor: number; taxMinor: number; taxRateBasisPoints: number | null } {
+	const rate = chargeVatRateBasisPoints("accommodation", kind);
+	const providerTaxMinor = line.inclusiveTaxMinor ?? 0;
+	if (kind === "tax" || rate === null || providerTaxMinor > 0) {
+		const isTaxLine = kind === "tax";
+		return {
+			netMinor: feeLineNetMinor(line, isTaxLine),
+			taxMinor: isTaxLine ? line.totalMinor : providerTaxMinor,
+			taxRateBasisPoints: null,
+		};
+	}
+
+	const vatMinor = inclusiveVatMinor(line.totalMinor, rate);
+	return {
+		netMinor: line.totalMinor - vatMinor,
+		taxMinor: vatMinor,
+		taxRateBasisPoints: rate,
 	};
 }
 
@@ -165,21 +205,29 @@ function chargeRawPayload(
 
 /**
  * Builds the negative charge row recording a coupon's allocation to one order
- * item. References the Stripe coupon via `providerChargeId`; tax is untouched.
+ * item. References the Stripe coupon via `providerChargeId`. The municipal tax
+ * is untouched; on a stay the discount lowers the VAT-inclusive price, so it
+ * carries negative VAT at `vatRateBasisPoints` (omit for no VAT).
  */
 export function buildDiscountChargeRow(
 	discount: AppliedDiscountSnapshot,
 	amountMinor: number,
 	position: number,
+	vatRateBasisPoints: number | null = null,
 ): DraftOrderChargeRow {
 	const grossMinor = -Math.abs(amountMinor);
+	const taxMinor =
+		vatRateBasisPoints === null
+			? 0
+			: inclusiveVatMinor(grossMinor, vatRateBasisPoints);
+	const netMinor = grossMinor - taxMinor;
 	const label = discount.promotionCode ?? discount.couponId;
 
 	return {
 		grossMinor,
 		kind: "discount",
 		name: `Promotion ${label}`,
-		netMinor: grossMinor,
+		netMinor,
 		position,
 		providerChargeId: discount.couponId,
 		quantity: "1.00",
@@ -189,9 +237,9 @@ export function buildDiscountChargeRow(
 			source: discount.source,
 			type: discount.type,
 		},
-		taxMinor: 0,
-		taxRateBasisPoints: null,
-		unitNetMinor: grossMinor,
+		taxMinor,
+		taxRateBasisPoints: vatRateBasisPoints,
+		unitNetMinor: netMinor,
 	};
 }
 

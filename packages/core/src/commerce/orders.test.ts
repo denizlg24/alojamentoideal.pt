@@ -98,13 +98,15 @@ describe("buildDraftOrderRows", () => {
 			contact(),
 		);
 
+		// A stay discount lowers the VAT-inclusive price: 6% IVA is carved out.
 		expect(rows.charges[0]).toMatchObject({
 			grossMinor: -1000,
 			kind: "discount",
 			name: "Direct booking discount",
-			netMinor: -1000,
-			taxMinor: 0,
-			unitNetMinor: -1000,
+			netMinor: -943,
+			taxMinor: -57,
+			taxRateBasisPoints: 600,
+			unitNetMinor: -943,
 		});
 	});
 
@@ -162,9 +164,9 @@ describe("buildDraftOrderRows", () => {
 				unitNetMinor: charge.unitNetMinor,
 			})),
 		).toEqual([
-			{ quantity: "0.00", unitNetMinor: 500 },
-			{ quantity: "1.00", unitNetMinor: 300 },
-			{ quantity: "2.50", unitNetMinor: 400 },
+			{ quantity: "0.00", unitNetMinor: 472 },
+			{ quantity: "1.00", unitNetMinor: 283 },
+			{ quantity: "2.50", unitNetMinor: 377 },
 		]);
 	});
 
