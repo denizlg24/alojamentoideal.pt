@@ -74,6 +74,7 @@ import {
 	eligibleDiscountBaseMinor,
 } from "./discount-scope";
 import { CommerceError, invalidRequest } from "./errors";
+import { feeSubtypeFromRawPayload } from "./fee-subtypes";
 import { hashIdempotencyRequest, idempotencyExpiresAt } from "./idempotency";
 import {
 	type ActivityQuoteResult,
@@ -3600,6 +3601,7 @@ export class CommerceService {
 					orderItemId: orderItemChargeTable.orderItemId,
 					position: orderItemChargeTable.position,
 					quantity: orderItemChargeTable.quantity,
+					rawPayload: orderItemChargeTable.rawPayload,
 					taxMinor: orderItemChargeTable.taxMinor,
 					taxRateBasisPoints: orderItemChargeTable.taxRateBasisPoints,
 				})
@@ -3614,6 +3616,7 @@ export class CommerceService {
 			for (const charge of chargeRows) {
 				const bucket = chargesByItem.get(charge.orderItemId) ?? [];
 				bucket.push({
+					feeSubtype: feeSubtypeFromRawPayload(charge.rawPayload),
 					grossMinor: charge.grossMinor,
 					kind: charge.kind,
 					name: charge.name,

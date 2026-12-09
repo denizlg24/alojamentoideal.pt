@@ -28,6 +28,11 @@ export interface OrderGuestProgress {
 
 /** A single priced line on an order item. Owner-only (price breakdown). */
 export interface OrderDetailCharge {
+	/**
+	 * Provider fee subtype (`rawPayload.feeSubtype`/`type`), so a VAT row
+	 * (`vat`/`iva`, see `isVatCharge`) can be told apart from a priced fee.
+	 */
+	feeSubtype: string | null;
 	grossMinor: number;
 	kind: string;
 	name: string;
